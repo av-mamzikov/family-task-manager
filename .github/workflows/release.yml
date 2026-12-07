@@ -1,0 +1,118 @@
+name: Release production
+
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: "Полный SHA проверенного коммита main"
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: family-task-manager-production
+  cancel-in-progress: false
+
+jobs:
+  select:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    outputs:
+      sha: ${{ steps.run.outputs.sha }}
+      digest: ${{ steps.verify.outputs.digest }}
+      run_id: ${{ steps.run.outputs.run_id }}
+    steps:
+      - name: Найти успешные Tests для актуального push в main
+        id: run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_SHA: ${{ inputs.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$REQUESTED_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$(gh api "/repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$REQUESTED_SHA" ]]
+          run_id="$(gh api --method GET "/repos/$GITHUB_REPOSITORY/actions/workflows/tests.yml/runs" \
+            -f event=push -f branch=main -f head_sha="$REQUESTED_SHA" -f status=success \
+            | jq -er --arg repo "$GITHUB_REPOSITORY" --arg sha "$REQUESTED_SHA" '
+                [.workflow_runs[] | select(.head_repository.full_name == $repo
+                  and .repository.full_name == $repo and .head_branch == "main" and .head_sha == $sha
+                  and .event == "push" and .conclusion == "success" and .status == "completed"
+                  and .path == ".github/workflows/tests.yml")][0].id | numbers')"
+          printf 'run_id=%s\nsha=%s\n' "$run_id" "$REQUESTED_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Скачать артефакт этого run
+        uses: actions/download-artifact@v4
+        with:
+          name: ftm-linux-x64-${{ steps.run.outputs.sha }}
+          run-id: ${{ steps.run.outputs.run_id }}
+          github-token: ${{ github.token }}
+          path: candidate
+
+      - name: Проверить SHA и SHA256
+        id: verify
+        working-directory: candidate
+        env:
+          FTM_SHA: ${{ steps.run.outputs.sha }}
+          TEST_RUN: ${{ steps.run.outputs.run_id }}
+        run: |
+          set -euo pipefail
+          [[ "$(cat commit.txt)" == "$FTM_SHA" ]]
+          [[ "$(wc -l < ftm-linux-x64.tar.gz.sha256)" -eq 1 ]]
+          grep -Ex '[0-9a-f]{64}  ftm-linux-x64\.tar\.gz' ftm-linux-x64.tar.gz.sha256
+          sha256sum --strict --check ftm-linux-x64.tar.gz.sha256
+          read -r digest _ < ftm-linux-x64.tar.gz.sha256
+          printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+          printf 'Разрешение на VPS для %s\n\n`ftm-admin admit %s %s`\n' \
+            "Tests #$TEST_RUN" "$FTM_SHA" "$digest" >> "$GITHUB_STEP_SUMMARY"
+
+  deploy:
+    needs: select
+    runs-on: ubuntu-24.04
+    environment: family-task-manager-production
+    timeout-minutes: 35
+    steps:
+      - name: Проверить актуальную ветку после ожидания согласования
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FTM_SHA: ${{ needs.select.outputs.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$(gh api "/repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$FTM_SHA" ]]
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.select.outputs.sha }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: ftm-linux-x64-${{ needs.select.outputs.sha }}
+          run-id: ${{ needs.select.outputs.run_id }}
+          github-token: ${{ github.token }}
+          path: candidate
+
+      - name: Установить Ansible
+        run: python3 -m pip install 'ansible-core~=2.19.0'
+
+      - name: Передать релиз на VPS
+        env:
+          FTM_SHA: ${{ needs.select.outputs.sha }}
+          FTM_DIGEST: ${{ needs.select.outputs.digest }}
+          FTM_HOST: ${{ secrets.FTM_RELEASE_HOST }}
+          FTM_SSH_PORT: ${{ vars.FTM_RELEASE_PORT || '22' }}
+          SSH_KEY: ${{ secrets.FTM_RELEASE_KEY }}
+          HOST_KEY: ${{ secrets.FTM_RELEASE_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          umask 077
+          ssh_dir="$(mktemp -d)"
+          trap 'rm -rf -- "$ssh_dir"' EXIT
+          printf '%s\n' "$SSH_KEY" > "$ssh_dir/key"
+          printf '%s\n' "$HOST_KEY" > "$ssh_dir/known_hosts"
+          unset SSH_KEY HOST_KEY
+          export FTM_IDENTITY="$ssh_dir/key" FTM_KNOWN_HOSTS="$ssh_dir/known_hosts"
+          export FTM_ARTIFACT="$GITHUB_WORKSPACE/candidate/ftm-linux-x64.tar.gz"
+          ansible-playbook -i localhost, deploy/ansible/release.yml

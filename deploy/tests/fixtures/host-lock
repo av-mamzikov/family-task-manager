@@ -1,0 +1,17 @@
+#!/bin/bash
+set -euo pipefail
+lock=/run/lock/transcript-host-operation.lock
+case "$1" in
+    run)
+        shift
+        token="$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')"
+        mkdir -m 0700 "$lock"
+        printf '%s\n' "$token" > "$lock/owner"
+        trap 'if "$0" verify "$token"; then rm -- "$lock/owner"; rmdir -- "$lock"; fi' EXIT
+        TRANSCRIPT_HOST_LOCK_TOKEN="$token" "$@"
+        ;;
+    verify)
+        [[ ${2:-} =~ ^[0-9a-f]{48}$ && $2 == "$(cat "$lock/owner")" ]]
+        ;;
+    *) exit 2 ;;
+esac

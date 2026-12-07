@@ -1,0 +1,44 @@
+#!/usr/bin/python3 -B
+import json
+import os
+import re
+import shutil
+import struct
+import sys
+
+from backup_manifest import (
+    BACKUPS, DUMP, ID_PATTERN, available_snapshots, installation, open_file, read_snapshot,
+    verify_backup_directory,
+)
+
+
+def reply(output, length):
+    output.write(struct.pack("!Q", length))
+
+
+def main():
+    try:
+        installation()
+        verify_backup_directory()
+        command = sys.stdin.buffer.readline(128).decode("ascii").removesuffix("\n")
+        output = sys.stdout.buffer
+        if command == "list":
+            payload = (json.dumps([manifest for _, manifest in available_snapshots()]) + "\n").encode()
+            reply(output, len(payload))
+            output.write(payload)
+        else:
+            match = re.fullmatch(rf"read ({ID_PATTERN})", command)
+            if not match:
+                raise ValueError("Недопустимая операция чтения")
+            directory = BACKUPS / match[1]
+            read_snapshot(directory)
+            with open_file(directory / DUMP) as file:
+                reply(output, os.fstat(file.fileno()).st_size)
+                shutil.copyfileobj(file, output)
+        output.flush()
+    except (OSError, ValueError, UnicodeError) as error:
+        sys.exit(f"Чтение резервной копии: {error}")
+
+
+if __name__ == "__main__":
+    main()

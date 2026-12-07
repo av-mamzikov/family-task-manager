@@ -1,0 +1,75 @@
+---
+- name: Восстановить локальную копию в отдельный PostgreSQL 16
+  hosts: family_task_manager_restore
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Проверить параметры офлайн-восстановления
+      ansible.builtin.assert:
+        that:
+          - ftm_restore_snapshot is defined and ftm_restore_snapshot is string and ftm_restore_snapshot | length > 0
+          - ftm_restore_database is defined and ftm_restore_database is string
+          - ftm_restore_role is defined and ftm_restore_role is string
+          - ftm_restore_pg_port is defined
+        fail_msg: "Укажите каталог локального снимка и отдельные целевые БД, роль и порт PG16"
+
+    - name: Проверить локальный снимок и восстановить данные
+      block:
+        - name: Создать закрытый временный каталог
+          ansible.builtin.tempfile:
+            state: directory
+            prefix: ftm-restore-
+          register: ftm_restore_staging
+          changed_when: false
+
+        - name: Доставить утилиту восстановления
+          ansible.builtin.copy:
+            src: "../backup/{{ item }}"
+            dest: "{{ ftm_restore_staging.path }}/{{ item }}"
+            mode: "0600"
+          loop:
+            - restore.py
+            - backup_manifest.py
+          changed_when: false
+
+        - name: Доставить локальные манифест и дамп
+          ansible.builtin.copy:
+            src: "{{ ftm_restore_snapshot | regex_replace('/+$', '') }}/{{ item }}"
+            dest: "{{ ftm_restore_staging.path }}/{{ item }}"
+            mode: "0600"
+          loop:
+            - manifest.json
+            - database.dump
+          diff: false
+          no_log: true
+          changed_when: false
+
+        - name: Восстановить снимок без запуска Telegram или Quartz
+          ansible.builtin.command:
+            argv:
+              - /usr/bin/python3
+              - -B
+              - "{{ ftm_restore_staging.path }}/restore.py"
+              - --archive
+              - "{{ ftm_restore_staging.path }}"
+              - --id
+              - "{{ ftm_restore_snapshot | regex_replace('/+$', '') | basename }}"
+              - --database
+              - "{{ ftm_restore_database }}"
+              - --role
+              - "{{ ftm_restore_role }}"
+              - --port
+              - "{{ ftm_restore_pg_port | string }}"
+          register: ftm_restored
+          changed_when: ftm_restored.rc == 0
+
+        - name: Показать идентификатор восстановленного снимка и совместимый релиз
+          ansible.builtin.debug:
+            msg: "{{ ftm_restored.stdout | from_json }}"
+      always:
+        - name: Удалить временную копию дампа с целевой машины
+          ansible.builtin.file:
+            path: "{{ ftm_restore_staging.path }}"
+            state: absent
+          when: ftm_restore_staging.path is defined
+          changed_when: false

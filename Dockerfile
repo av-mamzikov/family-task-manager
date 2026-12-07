@@ -1,5 +1,4 @@
-# Multi-stage build for .NET 9.0 Family Task Manager
-FROM mcr.microsoft.com/dotnet/sdk:9.0 AS build
+FROM mcr.microsoft.com/dotnet/sdk:10.0.401 AS build
 WORKDIR /src
 
 # Copy global configuration files first for better Docker layer caching
@@ -19,19 +18,19 @@ COPY ["src/FamilyTaskManager.Host/FamilyTaskManager.Host.csproj", "src/FamilyTas
 RUN dotnet restore "src/FamilyTaskManager.Host/FamilyTaskManager.Host.csproj"
 
 # Copy all source code
-COPY . .
+COPY src/ src/
 
 # Build and publish the application
 WORKDIR "/src/src/FamilyTaskManager.Host"
-RUN dotnet publish "FamilyTaskManager.Host.csproj" -c Release -o /app/publish /p:UseAppHost=false
+RUN dotnet publish "FamilyTaskManager.Host.csproj" --no-restore -c Release -o /app/publish /p:UseAppHost=false
 
 # Runtime stage
-FROM mcr.microsoft.com/dotnet/aspnet:9.0 AS final
+FROM mcr.microsoft.com/dotnet/aspnet:10.0-noble AS final
 WORKDIR /app
 
-# Create non-root user for security
-RUN adduser --disabled-password --gecos '' appuser && chown -R appuser /app
-USER appuser
+# The runtime image provides the unprivileged app user.
+RUN mkdir /app/logs && chown app:app /app/logs
+USER app
 
 # Copy published application
 COPY --from=build /app/publish .
@@ -39,6 +38,7 @@ COPY --from=build /app/publish .
 # Set environment variables
 ENV ASPNETCORE_ENVIRONMENT=Production
 ENV TZ=UTC
+ENV Logging__FilePath=/app/logs/family-task-manager-.log
 
 # Health check (if you have health endpoints, uncomment and modify)
 # HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \

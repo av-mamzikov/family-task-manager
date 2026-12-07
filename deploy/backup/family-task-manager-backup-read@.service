@@ -1,0 +1,18 @@
+[Unit]
+Description=Serve one Family Task Manager backup request
+
+[Service]
+Type=exec
+ExecStart=/usr/local/lib/family-task-manager/backup-socket
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+RuntimeMaxSec=30min
+UMask=0077
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX

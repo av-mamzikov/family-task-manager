@@ -6,16 +6,18 @@ on:
       - main
       - master
       - develop
+      - dev
   pull_request:
     branches:
       - main
       - master
       - develop
+      - dev
 
 jobs:
   test:
     name: Run Tests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
       checks: write
@@ -40,10 +42,13 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
+      - name: Build Docker preview image
+        run: docker build --tag ftm-preview-ci .
+
       - name: Setup .NET
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '9.0.x'
+          global-json-file: global.json
 
       - name: Restore dependencies
         run: dotnet restore FamilyTaskManager.sln
@@ -71,3 +76,59 @@ jobs:
           path: '**/test-results.trx'
           reporter: dotnet-trx
           fail-on-error: true
+
+      - name: Package Linux x64 Host
+        run: |
+          publish_dir="$RUNNER_TEMP/ftm-publish"
+          artifact_dir="$RUNNER_TEMP/ftm-artifact"
+          dotnet publish src/FamilyTaskManager.Host/FamilyTaskManager.Host.csproj \
+            --configuration Release --runtime linux-x64 --self-contained false \
+            -p:UseAppHost=false --output "$publish_dir"
+          mkdir -p "$artifact_dir"
+          tar -czf "$artifact_dir/ftm-linux-x64.tar.gz" -C "$publish_dir" .
+          cd "$artifact_dir"
+          sha256sum ftm-linux-x64.tar.gz > ftm-linux-x64.tar.gz.sha256
+          git -C "$GITHUB_WORKSPACE" rev-parse HEAD > commit.txt
+
+      - name: Test packaged Host with PostgreSQL 16
+        run: bash tests/deployment/smoke-linux-artifact.sh "$RUNNER_TEMP/ftm-artifact/ftm-linux-x64.tar.gz"
+
+      - name: Upload verified Host artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ftm-linux-x64-${{ github.sha }}
+          path: ${{ runner.temp }}/ftm-artifact/
+          if-no-files-found: error
+
+  systemd:
+    name: Verify systemd deployment and recovery
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: ftm-linux-x64-${{ github.sha }}
+          path: candidate
+      - name: Build disposable Ubuntu fixture
+        run: docker build -t ftm-task17-staging:current -f deploy/tests/Ubuntu.Dockerfile deploy/tests
+      - name: Verify lifecycle on Ubuntu and PostgreSQL 16
+        run: bash deploy/tests/run-host-test.sh candidate/ftm-linux-x64.tar.gz
+
+  windows-backup:
+    name: Verify Windows backup
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify backup transfer, recovery metadata and retention
+        shell: pwsh
+        run: pwsh -NoLogo -NoProfile -File deploy/tests/Test-WindowsBackup.ps1

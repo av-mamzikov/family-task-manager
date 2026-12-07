@@ -1,0 +1,14 @@
+[Unit]
+Description=Read-only Family Task Manager backup socket
+
+[Socket]
+ListenStream=/run/family-task-manager-backup.sock
+SocketUser=ftm-backup
+SocketGroup=ftm-backup
+SocketMode=0600
+Accept=yes
+MaxConnections=4
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

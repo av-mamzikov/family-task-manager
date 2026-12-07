@@ -1,464 +1,116 @@
-# 🖥️ Настройка VPS для деплоя
+# Production на общем VPS
 
-Единый скрипт для полной настройки VPS за 5 минут.
+Бот работает одной службой `family-task-manager.service` на Ubuntu 24.04 x64 с ASP.NET Core Runtime 10 и локальной PostgreSQL 16. На первом запуске `ftm_prod` пуста. Host применяет EF-миграции и создаёт служебную схему Quartz. PR Preview остаётся на прежней Docker-цели.
 
-## Требования
+## Согласование первого выпуска
 
-- VPS с Ubuntu 20.04+ (минимум 1GB RAM, 1 CPU)
-- SSH доступ с правами root
+Получите разрешение владельца на работы на VPS, переключение Telegram и первую активацию. До разрешения выполняйте только CI и проверки на одноразовых стендах. Согласуйте окно переключения и чат для приёмки. Зафиксируйте состояние обеих сред `subtitles`, свежесть мониторинга и последней копии, окно исходных метрик, а также номер успешного прогона `Tests`, SHA коммита и SHA256 архива.
 
-## Подготовка (на вашем компьютере)
+Перед использованием production-токена закройте старые production-маршруты Docker и дождитесь завершения активных jobs. Остановите прежний poller, отключите его автозапуск и обновите токен через BotFather, отозвав старое значение. Если preview использует ту же учётную запись Telegram, выделите preview отдельного бота, перепроверьте его и только затем меняйте production-токен. Порядок проверки старых веток и перезапусков приведён в [инструкции GitHub Actions](GITHUB_ACTIONS_SETUP.md).
 
-### 1. Сгенерируйте SSH ключи
+## Подготовка после разрешения владельца
 
-#### Ключ для вашего доступа (администратор)
-
-```powershell
-# Windows
-ssh-keygen -t ed25519 -f $HOME\.ssh\deploy_key -C "admin"
-
-# Linux/macOS
-ssh-keygen -t ed25519 -f ~/.ssh/deploy_key -C "admin"
-```
-
-#### Ключ для GitHub Actions
-
-```powershell
-# Windows
-ssh-keygen -t ed25519 -f $HOME\.ssh\github_actions_key -C "github-actions"
-
-# Linux/macOS
-ssh-keygen -t ed25519 -f ~/.ssh/github_actions_key -C "github-actions"
-```
-
-### 2. Скопируйте публичные ключи
-
-```powershell
-# Windows - скопируйте содержимое файлов
-Get-Content $HOME\.ssh\deploy_key.pub
-Get-Content $HOME\.ssh\github_actions_key.pub
-
-# Linux/macOS
-cat ~/.ssh/deploy_key.pub
-cat ~/.ssh/github_actions_key.pub
-```
-
-Сохраните эти ключи - они понадобятся при запуске скрипта.
-
-## Настройка VPS (один скрипт)
-
-### 1. Скачайте и запустите скрипт инициализации
+1. Скопируйте [пример inventory](../../deploy/ansible/inventory.example.yml) в закрытый каталог оператора. Укажите адрес VPS, SSH-пользователя, свободный HTTP-порт на loopback, реальные unit и URL обеих сред соседа, его таймеры, пути закрытых ресурсов и команду проверки свежести мониторинга. Подтвердите SSH host key по доверенному каналу.
+2. Заполните файлы Ansible Vault по [инструкции по секретам](SECRETS_SETUP.md). Подключайтесь к хосту учётной записью оператора с `become`. Убедитесь, что на сервере доступна действующая блокировка общих операций `/usr/local/lib/transcript/host-lock`. Пакеты и кластер обслуживает администратор хоста. Скрипты из каталога `scripts/` для общего хоста не подходят.
+3. Проверьте конфигурацию и исходное состояние, затем запустите подготовку. Проверочный запуск обращается к VPS и сверяет имя бота через `getMe`. При конфликте порта или владельца, несовместимом кластере, нехватке памяти или места, проблеме с Telegram либо блокировкой остановитесь и согласуйте решение с владельцем.
 
 ```bash
-# Скачайте скрипт
-curl -o init-vps.sh https://raw.githubusercontent.com/ваш_username/family-task-manager/main/scripts/init-vps.sh
-
-# Или скопируйте с локальной машины
-scp scripts/init-vps.sh root@ваш_ip:/root/
-
-# Запустите скрипт
-bash init-vps.sh
+ansible-playbook -i /path/to/inventory.yml deploy/ansible/provision.yml \
+  --ask-vault-pass -e @/path/to/ftm-vault.yml -e '{"ftm_preflight_only":true}'
+ansible-playbook -i /path/to/inventory.yml deploy/ansible/provision.yml \
+  --ask-vault-pass -e @/path/to/ftm-vault.yml
+ansible-playbook -i /path/to/inventory.yml deploy/ansible/backup.yml \
+  --ask-vault-pass -e @/path/to/ftm-vault.yml
 ```
 
-### 2. Запустить скрипт
+Проверьте результат `provision.yml` по обоим окружениям соседа. Старые PID, URL, таймеры и свежесть мониторинга должны сохраниться. Манифест `/var/lib/family-task-manager/installation.json` фиксирует владельцев и идентификаторы базы и кластера. База `ftm_prod`, роль `ftm_app` и HTTP-порт доступны локально. Секреты службы хранятся в закрытом `/etc/family-task-manager/host.env`. По умолчанию `backup.yml` настраивает чтение архивов. Таймеры включаются отдельным запуском после принятой активации.
+
+## Первый выпуск и приёмка
+
+Запустите ручной `Release production` для проверенного SHA ветки `main` по [инструкции GitHub Actions](GITHUB_ACTIONS_SETUP.md). По результату этапа `select` допустите ровно согласованные SHA и SHA256 на VPS и одобрите ожидающее выполнение в GitHub Environment. После активации проверьте службу и её HTTP-ответ на порту из inventory.
 
 ```bash
-# Подключитесь к ssh
-ssh root@ваш_ip_адрес
-
-# Запустите скрипт
-bash init-vps.sh
+systemctl is-active family-task-manager.service
+curl --fail http://127.0.0.1:18917/health
+journalctl -u family-task-manager.service --since today
 ```
 
-### 3. Следуйте инструкциям скрипта
+Проверьте, что EF применил миграции и создались 11 таблиц Quartz. В согласованном чате выполните `/start`, создайте контрольную семью и задачу, дождитесь одного ожидаемого напоминания. Перезапустите службу в согласованное окно и проверьте сохранность задачи и расписания. HTTP-проверка подтверждает ответ процесса. Приёмку завершает сценарий в Telegram. Если во время переключения команды накопились в очереди Telegram, отправьте проверочную команду ещё раз после старта.
 
-Скрипт запросит:
-
-1. **SSH ключ администратора** - вставьте содержимое `deploy_key.pub`
-2. **SSH ключ GitHub Actions** - вставьте содержимое `github_actions_key.pub`
-3. **Имя пользователя для Docker Registry** - например, `admin`
-4. **Пароль для Docker Registry** - придумайте сильный пароль
-5. **Имя пользователя БД** - по умолчанию `familytask`
-6. **Пароль для БД** - придумайте сильный пароль
-7. **Telegram Bot Token** (опционально) - можно оставить пустым
-8. **Telegram Bot Username** (опционально) - можно оставить пустым
-
-### Что установит скрипт:
-
-- ✅ Docker и Docker Compose
-- ✅ Базовые утилиты (curl, git, apache2-utils)
-- ✅ Пользователь `deploy` с sudo-правами и доступом к Docker
-- ✅ SSH ключи для администратора и GitHub Actions
-- ✅ Директории `/opt/family-task-manager` и `/opt/docker-registry`
-- ✅ Private Docker Registry с аутентификацией (подробнее: [Registry Setup](../PRIVATE_REGISTRY_SETUP.md))
-- ✅ Registry UI для просмотра образов
-- ✅ Файл `.env` с настройками
-- ✅ UFW Firewall (опционально)
-
-## После завершения скрипта
-
-### 1. Проверьте подключение
+Включите таймеры после успешной активации и сделайте первую контрольную копию.
 
 ```bash
-# Windows
-ssh -i $HOME\.ssh\deploy_key deploy@ваш_ip
-
-# Linux/macOS
-ssh -i ~/.ssh/deploy_key deploy@ваш_ip
+ansible-playbook -i /path/to/inventory.yml deploy/ansible/backup.yml \
+  --ask-vault-pass -e @/path/to/ftm-vault.yml -e '{"ftm_backup_enable_timer":true}'
+sudo systemctl start family-task-manager-backup.service
+sudo /usr/local/lib/family-task-manager/backup --check-freshness
+systemctl list-timers 'family-task-manager-backup*'
 ```
 
-> 🎉 Теперь работайте от пользователя `deploy`, а не от root!
+Таймер копирования работает ежедневно в 05:40 по Екатеринбургу. Проверка свежести запускается ежечасно и сообщает ошибку, если за 26 часов нет исправной копии. Для диагностики используйте журналы `family-task-manager-backup.service` и `family-task-manager-backup-freshness.service`. Снимки `ftm-prod-…` с `database.dump` и `manifest.json` публикуются вместе и хранятся семь дней в `/var/backups/family-task-manager/`. Компьютер владельца хранит проверенные пары 30 суток. [Настройка Windows и проверка Яндекс Диска](../../deploy/windows/README.md)
 
-### 2. (Опционально) Настройте SSH config для удобства
+За первые сутки зафиксируйте запуск таймера и первую проверенную локальную копию. Через неделю сравните с исходной неделей доступную память, пятиминутную загрузку CPU и свободное место корневого диска. Отдельно запишите расход службы и PostgreSQL в спокойном режиме, во время напоминания и дампа. При доступной памяти ниже 400 МиБ в течение 15 минут, OOM или деградации `subtitles` остановите Host бота, сохранив данные, и проверьте состояние обеих сред соседа. Первый выпуск, приёмка, первые сутки и недельный замер требуют фактических свидетельств. Для отчёта достаточно ссылок на CI и метрики, SHA, даты и результатов без токенов, дампов и сообщений семьи.
 
-Создайте/отредактируйте `~/.ssh/config`:
+## Повторный выпуск и сбой
 
-```
-Host myvps
-    HostName ваш_ip
-    User deploy
-    IdentityFile ~/.ssh/deploy_key
+Перед сменой существующего релиза выпуск проверяет свежесть предыдущего снимка и создаёт предрелизный дамп при остановленном Host. При сбое до запуска миграций возвращается предыдущая версия. Если кандидат уже мог изменить схему, systemd останавливает его и блокирует повторные запуски, включая reboot. Используйте журнал службы и сравните историю EF, таблицы и расписания Quartz со снимком. Обычная публикация новых снимков приостановлена до решения по схеме, а свежесть уже готовых копий можно проверить.
 
-Host myvps-root
-    HostName ваш_ip
-    User root
-    IdentityFile ~/.ssh/id_ed25519
-```
-
-Теперь можно подключаться просто:
-```bash
-ssh myvps
-```
-
-## Настройка GitHub Secrets
-
-После завершения скрипта вы получите все необходимые данные (хост, логины, пароли и ключи).
-Их нужно сохранить и добавить в GitHub Secrets, чтобы пайплайны могли деплоить приложение.
-
-### Получение приватного ключа GitHub Actions
-
-```powershell
-# Windows
-Get-Content $HOME\.ssh\github_actions_key
-
-# Linux/macOS
-cat ~/.ssh/github_actions_key
-```
-
-Скопируйте **весь вывод** (включая `-----BEGIN` и `-----END`).
-
-### Добавление секретов в GitHub
-
-Перейдите в репозиторий: `Settings` → `Secrets and variables` → `Actions` → `New repository secret` и добавьте секреты, которые вы получили после работы `init-vps.sh`.
-
-- Полный список секретов и примеры значений: [Secrets Setup Guide](SECRETS_SETUP.md)
-- Как именно эти секреты используются в GitHub Actions (production / PR Preview): [GitHub Actions Setup](GITHUB_ACTIONS_SETUP.md)
-
-### Docker Hub (опционально, но рекомендуется)
-
-Для избежания лимитов на скачивание образов (Docker Hub Rate Limit) рекомендуется добавить авторизацию:
-
-| Секрет               | Описание                                         |
-|----------------------|--------------------------------------------------|
-| `DOCKERHUB_USERNAME` | Ваш username на Docker Hub                       |
-| `DOCKERHUB_PASSWORD` | Access Token от Docker Hub (см. инструкцию ниже) |
-
-**Как получить Docker Hub Access Token:**
-
-1. **Зарегистрируйтесь на Docker Hub** (если нет аккаунта):
-    - Перейдите на https://hub.docker.com/signup
-    - Можно использовать вход через Google
-
-2. **Узнайте свой username**:
-    - Зайдите на https://hub.docker.com
-    - Нажмите на аватар в правом верхнем углу
-    - Ваш username показан там (например, `johndoe123`)
-
-3. **Создайте Access Token**:
-    - Нажмите на аватар → **Account Settings**
-    - Слева выберите **Security**
-    - Найдите раздел **Access Tokens**
-    - Нажмите **New Access Token**
-    - Заполните:
-        - **Description**: `GitHub Actions` (или любое название)
-        - **Access permissions**: выберите **Read-only** (достаточно для pull)
-    - Нажмите **Generate**
-    - **ВАЖНО**: Скопируйте токен сразу! Он больше не покажется
-
-4. **Добавьте в GitHub Secrets**:
-   ```
-   DOCKERHUB_USERNAME = ваш username с Docker Hub
-   DOCKERHUB_PASSWORD = сгенерированный Access Token (длинная строка вида dckr_pat_...)
-   ```
-
-**Зачем это нужно:**
-
-- Без авторизации: **100 pulls за 6 часов** с одного IP
-- С авторизацией: **200 pulls за 6 часов**
-- Это помогает избежать ошибок при деплое, когда Docker пытается скачать образы (например, `postgres:16-alpine`)
-
-**Проверка на VPS:**
-
-После настройки секретов, можете проверить авторизацию на VPS:
+После проверки совместимости предыдущего установленного SHA оператор может вернуть его. Для исправления вперёд выберите новый проверенный артефакт из `main` и отдельно подтвердите допуск с учётом состояния БД.
 
 ```bash
-ssh deploy@ваш_ip
+approved_sha='ПОЛНЫЙ_SHA_ПРОВЕРЕННОГО_СОВМЕСТИМОГО_РЕЛИЗА'
+sudo /usr/local/lib/family-task-manager/ftm-admin recover \
+  "$approved_sha" "SCHEMA COMPATIBLE $approved_sha"
 
-# Авторизуйтесь в Docker Hub
-docker login -u ваш_username
-
-# Введите Access Token вместо пароля
-
-# Проверьте лимиты
-TOKEN=$(curl -s "https://auth.docker.io/token?service=registry.docker.io&scope=repository:ratelimitpreview/test:pull" | jq -r .token)
-curl -s --head -H "Authorization: Bearer $TOKEN" https://registry-1.docker.io/v2/ratelimitpreview/test/manifests/latest | grep -i ratelimit
+candidate_sha='ПОЛНЫЙ_SHA_ПРОВЕРЕННОГО_КАНДИДАТА'
+candidate_digest='SHA256_АРТЕФАКТА'
+sudo /usr/local/lib/family-task-manager/ftm-admin admit-recovery \
+  "$candidate_sha" "$candidate_digest" "SCHEMA REVIEWED FOR $candidate_sha"
 ```
 
-### Для PR Preview (опционально)
+Восстановление с потерей записей после момента снимка требует решения владельца. Сначала восстановите снимок в отдельной БД и сравните результат.
 
-Если планируете использовать PR Preview окружения, добавьте еще 4 секрета.
+## Офлайн-восстановление
 
-Подробнее см. в [Secrets Setup Guide](SECRETS_SETUP.md#опциональные-для-pr-preview-4-штуки).
-
-## PR Preview (кратко)
-
-Для pull request можно поднимать отдельное PR Preview окружение (бот + БД, изолированные от production).
-
-Подробная документация по CI/CD, GitHub Actions, меткам `deploy-preview` и `clean-db`, а также комментариям в PR — в разделе
-[CI/CD и PR Preview](GITHUB_ACTIONS_SETUP.md).
-
-## Первый деплой
-
-Всё готово! Теперь просто запушьте код:
+До первого выпуска восстановите два контрольных снимка, с синтетическими семьёй и задачей и с пустой прикладной базой. Исходный сервер при репетиции недоступен. Перенесите закреплённый каталог снимка с компьютера владельца на контроллер Ansible и сверяйте SHA256 с `manifest.json`. Для Ansible укажите группу `family_task_manager_restore` с изолированной PostgreSQL 16 на Unix-сокете и `127.0.0.1`, с локальной аутентификацией SCRAM. Целевой кластер не содержит `ftm_prod`. Имена целевой БД и роли должны быть свободны и начинаться с `ftm_restore_`.
 
 ```bash
-git add .
-git commit -m "Setup deployment"
-git push origin main
+ansible-playbook -i /path/to/recovery-inventory.yml deploy/ansible/restore.yml \
+  -e ftm_restore_snapshot="$isolated_snapshot_dir" \
+  -e ftm_restore_database=ftm_restore_rehearsal \
+  -e ftm_restore_role=ftm_restore_rehearsal \
+  -e ftm_restore_pg_port=5432
 ```
 
-### Что произойдёт автоматически
+Восстановление создаёт отдельную БД и роль. По завершении вход для роли закрыт. В SQL сверяйте строки в `"Families"` и `"TaskInstances"`, историю `"__EFMigrationsHistory"`, таблицы Quartz и ожидаемые триггеры в `qrtz_triggers` с состоянием на дату снимка. Для пустого снимка проверьте наличие служебной схемы и отсутствие прикладных записей. Сам playbook запускает только PostgreSQL-команды. Для репетиции совместимого релиза из `release_sha` заблокируйте исходящие сообщения реальным получателям до старта Host, включая outbox. Синтетический тестовый бот и тестовый чат должны быть отдельными от production и preview.
 
-1. ✅ Запустятся тесты
-2. ✅ Соберётся Docker образ
-3. ✅ Образ загрузится в registry на VPS
-4. ✅ `docker-compose.prod.yml` скопируется на VPS и переименуется в `docker-compose.yml`
-5. ✅ Приложение задеплоится и запустится
-6. ✅ EF Core создаст схему БД автоматически
+## Снятие бота
 
-> 💡 **Примечание:** На VPS файл называется `docker-compose.yml` для упрощения работы. Вам не нужно указывать
-`-f docker-compose.prod.yml` при запуске команд.
-
-### Проверка деплоя
+Закройте допуск новых релизов и дождитесь завершения активного выпуска. Отключите Windows-задачу бота по [инструкции владельца](../../deploy/windows/README.md). При недоступном ПК отзовите доступ чтения на сервере при снятии и завершите удаление задания после возвращения ПК в сеть.
 
 ```bash
-# Подключитесь к VPS
-ssh deploy@ваш_ip
-
-# Проверьте статус контейнеров
-cd /opt/family-task-manager
-docker compose ps
-
-# Просмотр логов
-docker compose logs -f
+sudo /usr/local/lib/family-task-manager/ftm-admin deny
+ansible-playbook -i /path/to/inventory.yml deploy/ansible/uninstall.yml
 ```
 
-### Доступ к Registry UI
+Обычное снятие удаляет ресурсы службы, её журналы и ключи, сохраняет `ftm_prod`, роль с `NOLOGIN`, серверные и локальные архивы. После него удалите выделенный production-ключ из GitHub Environment и отключите маршруты выпуска. Проверьте соседние службы, таймеры и свежесть мониторинга.
 
-Registry UI доступен только через SSH туннель (порт привязан к localhost):
+Удаление данных оформляется отдельным решением и отдельным запуском. Предварительно подготовьте финальный снимок и подтвердите восстановление. Подставьте имя хоста и кластера из манифеста установки и точный идентификатор восстановленного снимка. Для удаления БД укажите `ftm_purge_database` и `ftm_verified_snapshot`. Для отдельного удаления серверных архивов укажите `ftm_purge_archives`. Общий кластер и его пакеты остаются в ведении администратора.
+
+```yaml
+# db-purge.yml
+ftm_purge_database: "DELETE HOSTNAME 16/CLUSTER ftm_prod"
+ftm_verified_snapshot: "SNAPSHOT_ID"
+```
+
+```yaml
+# archive-purge.yml
+ftm_purge_archives: "DELETE HOSTNAME /var/backups/family-task-manager"
+```
 
 ```bash
-# Создайте SSH туннель
-ssh -L 5001:localhost:5001 deploy@ваш_ip
-
-# Откройте в браузере
-http://localhost:5001
+ansible-playbook -i /path/to/inventory.yml deploy/ansible/uninstall.yml -e @/path/to/db-purge.yml
+ansible-playbook -i /path/to/inventory.yml deploy/ansible/uninstall.yml -e @/path/to/archive-purge.yml
 ```
 
-> 📖 Подробнее о работе с Registry: [Private Registry Setup](../PRIVATE_REGISTRY_SETUP.md)
-
-## Troubleshooting
-
-> 📖 **Подробное руководство:** См. соответствующие разделы в:
-> - [Private Registry Setup](../PRIVATE_REGISTRY_SETUP.md#troubleshooting) - проблемы с Registry
-> - [Secrets Setup](SECRETS_SETUP.md#troubleshooting) - проблемы с GitHub Actions
-
-### Быстрые решения
-
-### Контейнеры приложения не запускаются
-
-```bash
-ssh deploy@ваш_ip
-
-# Проверьте логи
-cd /opt/family-task-manager
-docker compose logs
-
-# Проверьте .env файл
-cat .env
-
-# Проверьте доступность БД
-docker compose exec postgres pg_isready
-```
-
-### GitHub Actions не может подключиться к VPS
-
-```bash
-ssh deploy@ваш_ip
-
-# Проверьте SSH ключи
-cat ~/.ssh/authorized_keys
-
-# Должны быть 2 ключа: ваш и GitHub Actions
-
-# Проверьте права
-ls -la ~/.ssh/
-# Должно быть:
-# drwx------ .ssh
-# -rw------- authorized_keys
-
-# Если права неправильные:
-chmod 700 ~/.ssh
-chmod 600 ~/.ssh/authorized_keys
-```
-
-### Не могу подключиться от пользователя deploy
-
-```bash
-# Подключитесь как root
-ssh root@ваш_ip
-
-# Проверьте, что пользователь создан
-id deploy
-
-# Проверьте SSH ключи
-cat /home/deploy/.ssh/authorized_keys
-
-# Если ключей нет, добавьте вручную:
-echo "ваш_публичный_ключ" >> /home/deploy/.ssh/authorized_keys
-chown deploy:deploy /home/deploy/.ssh/authorized_keys
-chmod 600 /home/deploy/.ssh/authorized_keys
-```
-
-
-## Полезные команды
-
-### SSH туннели для доступа к UI
-
-Registry UI доступен только через SSH туннели для безопасности:
-
-```bash
-# Registry UI (просмотр Docker образов)
-ssh -L 5001:localhost:5001 deploy@ваш_ip
-# Откройте: http://localhost:5001
-```
-
-> 💡 **Совет:** Добавьте в `~/.ssh/config` для удобства:
-> ```
-> Host myvps
->     HostName ваш_ip
->     User deploy
->     IdentityFile ~/.ssh/deploy_key
->     LocalForward 5001 localhost:5001
->     LocalForward 5002 localhost:5002
-> ```
-> Теперь просто: `ssh myvps` и туннели создадутся автоматически!
-
-### Управление контейнерами
-
-```bash
-ssh deploy@ваш_ip
-
-# Статус всех контейнеров
-docker ps -a
-
-# Логи приложения
-cd /opt/family-task-manager
-docker compose logs -f family-task-manager
-
-# Логи БД
-docker compose logs -f postgres
-
-# Перезапуск приложения
-docker compose restart family-task-manager
-
-# Остановка всех контейнеров
-docker compose down
-
-# Запуск всех контейнеров
-docker compose up -d
-```
-
-### Автозапуск при перезагрузке системы
-
-✅ **Уже настроено!** Все контейнеры используют `restart: unless-stopped`.
-
-Это означает:
-
-- Контейнеры автоматически запустятся после перезагрузки VPS
-- Контейнеры перезапустятся при сбое
-- Контейнеры НЕ запустятся, если вы их остановили вручную через `docker stop` или `docker compose down`
-
-```bash
-# Проверить политику перезапуска контейнера
-docker inspect family-task-manager --format '{{.HostConfig.RestartPolicy.Name}}'
-# Должно быть: unless-stopped
-
-# Проверить все контейнеры
-docker ps --format "table {{.Names}}\t{{.Status}}\t{{.State}}"
-
-# Тест: перезагрузите VPS
-sudo reboot
-
-# После перезагрузки проверьте, что контейнеры запустились
-ssh deploy@ваш_ip
-docker ps
-# Все контейнеры должны быть в статусе "Up"
-```
-
-**Какие контейнеры настроены на автозапуск:**
-
-- ✅ `family-task-manager` - основное приложение
-- ✅ `family-task-postgres` - база данных
-- ✅ `docker-registry` - приватный registry
-- ✅ `docker-registry-ui` - UI для registry
-
-**Политики перезапуска Docker:**
-
-| Политика         | Описание                       | Когда использовать                  |
-|------------------|--------------------------------|-------------------------------------|
-| `no`             | Не перезапускать               | Временные контейнеры                |
-| `always`         | Всегда перезапускать           | Критичные сервисы                   |
-| `on-failure`     | Только при ошибке              | Для отладки                         |
-| `unless-stopped` | Всегда, кроме ручной остановки | **Production (используется у нас)** |
-
-> 💡 **Совет:** `unless-stopped` - лучший выбор для production, т.к. контейнеры не запустятся после
-`docker compose down`, что удобно при обслуживании.
-
-### Управление Registry
-
-> 📖 Подробные команды см. в:
-> - [Registry Commands Cheatsheet](../REGISTRY_COMMANDS_CHEATSHEET.md)
-
-### Резервное копирование БД
-
-```bash
-# Создание бэкапа
-cd /opt/family-task-manager
-docker compose exec postgres \
-  pg_dump -U familytask familytask > backup_$(date +%Y%m%d).sql
-
-# Восстановление из бэкапа
-cat backup_20241124.sql | docker compose exec -T postgres \
-  psql -U familytask familytask
-```
-
-## Следующие шаги
-
-- 📖 [GitHub Actions Setup](GITHUB_ACTIONS_SETUP.md) - настройка CI/CD
-- 🚀 [Deployment Summary](../../DEPLOYMENT_SUMMARY.md) - обзор процесса деплоя
-- 🐳 [Docker Registry Setup](../PRIVATE_REGISTRY_SETUP.md) - подробнее о registry
-
----
-
-**Готово!** Ваш VPS настроен и готов к автоматическому деплою. 🎉
+Очистка каталога Яндекс Диска выполняется отдельно, после подтверждения `DELETE FROM YANDEX DISK <точный абсолютный путь>`. Клиент распространит удаление файлов бота в облако. [Снятие Windows-задачи и удаление копий](../../deploy/windows/README.md)

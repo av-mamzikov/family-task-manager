@@ -1,0 +1,47 @@
+---
+- name: Настроить серверное резервное копирование бота
+  hosts: family_task_manager
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Проверить параметры резервного копирования
+      ansible.builtin.assert:
+        that:
+          - ftm_backup_public_key is defined
+          - ftm_backup_enable_timer is not defined or ftm_backup_enable_timer | type_debug == 'bool'
+        fail_msg: "Укажите отдельный открытый ключ SSH для чтения архивов"
+
+    - name: Подготовить и установить ресурсы бэкапа
+      block:
+        - name: Создать закрытый временный каталог
+          ansible.builtin.tempfile:
+            state: directory
+            prefix: ftm-backup-
+          register: ftm_backup_staging
+          changed_when: false
+
+        - name: Доставить скрипты и unit-файлы
+          ansible.builtin.copy:
+            src: ../backup/
+            dest: "{{ ftm_backup_staging.path }}/"
+            mode: "0600"
+          changed_when: false
+
+        - name: Настроить резервное копирование под блокировкой бота
+          ansible.builtin.command:
+            argv:
+              - /usr/bin/python3
+              - -B
+              - "{{ ftm_backup_staging.path }}/configure_backup.py"
+              - "{{ ftm_backup_staging.path }}"
+              - "{{ ftm_backup_public_key }}"
+              - "{{ (ftm_backup_enable_timer | default(false) | bool) | ternary('true', 'false') }}"
+          register: ftm_backup_setup
+          changed_when: "'changed' in ftm_backup_setup.stdout_lines"
+      always:
+        - name: Удалить временный каталог установки
+          ansible.builtin.file:
+            path: "{{ ftm_backup_staging.path }}"
+            state: absent
+          when: ftm_backup_staging.path is defined
+          changed_when: false

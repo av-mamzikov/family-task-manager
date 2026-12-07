@@ -1,254 +1,43 @@
-# 🔐 Настройка GitHub Secrets
+# Ключи и секреты выпуска
 
-Быстрая настройка секретов для автоматического деплоя через GitHub Actions.
+## Production Environment
 
-## ⚡ Быстрый старт (5 минут)
+В `Settings → Environments` создайте `family-task-manager-production`, ограничьте выпуск веткой `main` и настройте согласование владельцем. Добавьте ключи выпуска только в этот Environment.
 
-### Где добавлять
+| Имя | Значение |
+|---|---|
+| `FTM_RELEASE_HOST` | Адрес общего VPS для выпуска. |
+| `FTM_RELEASE_KEY` | Приватный SSH-ключ выделенного пользователя `ftm-release` для GitHub Actions. Соответствующий открытый ключ передаётся оператором в Ansible Vault. |
+| `FTM_RELEASE_KNOWN_HOSTS` | Проверенная запись ключа VPS в формате OpenSSH `known_hosts`. Для порта, отличного от 22, используйте хост в формате `[имя-хоста]:порт`. |
+| `FTM_RELEASE_PORT` | Необязательная переменная Environment. Без неё SSH использует 22. |
 
-```
-GitHub → Ваш репозиторий → Settings → Secrets and variables → Actions → New repository secret
-```
+Оператор сверяет отпечаток ключа хоста по доверенному каналу перед сохранением. Открытый ключ `ftm-release` на сервере привязан к команде приёма релиза. Выделенный ключ CI и ключ оператора хранятся отдельно. У PR и Docker Preview отсутствует доступ к этому Environment. [Порядок допуска выпуска](GITHUB_ACTIONS_SETUP.md)
 
-### Обязательные секреты (10 штук)
+## Данные оператора
 
-| Имя секрета             | Что вставить          | Пример                                   |
-|-------------------------|-----------------------|------------------------------------------|
-| `VPS_HOST`              | IP адрес VPS          | `123.45.67.89`                           |
-| `VPS_USERNAME`          | SSH username          | `deploy`                                 |
-| `VPS_SSH_KEY`           | Приватный SSH ключ    | `-----BEGIN OPENSSH PRIVATE KEY-----...` |
-| `REGISTRY_USERNAME`     | Username registry     | `admin`                                  |
-| `REGISTRY_PASSWORD`     | Пароль registry       | `SecurePass123!`                         |
-| `TELEGRAM_BOT_TOKEN`    | Токен бота            | `1234567890:ABCdef...`                   |
-| `TELEGRAM_BOT_USERNAME` | Username бота (БЕЗ @) | `MyFamilyBot`                            |
-| `CHAT_URL`              | URL чата для идей     | `https://t.me/your_feedback_chat`        |
-| `POSTGRES_USER`         | PostgreSQL user       | `familytask`                             |
-| `POSTGRES_PASSWORD`     | PostgreSQL пароль     | `SuperSecure123!`                        |
+Храните параметры в зашифрованном Ansible Vault за пределами репозитория. При создании первого production-подключения дождитесь разрешения владельца и завершите переключение со старого poller. [Порядок подготовки VPS](VPS_SETUP.md)
 
-### Опциональные для PR Preview (5 штук)
+| Параметр playbook | Источник |
+|---|---|
+| `ftm_release_public_key` | Открытый ключ `ftm-release`. |
+| `ftm_pg_password` | Пароль отдельной роли PostgreSQL `ftm_app`. |
+| `ftm_telegram_token` | Действующий production-токен, полученный у BotFather после отзыва старого токена. |
+| `ftm_telegram_username` | Имя этого бота без `@`. Provisioning сверяет его через `getMe`. |
+| `ftm_chat_url` | Действующая HTTPS-ссылка на чат бота. |
+| `ftm_backup_public_key` | Отдельный открытый ключ Ed25519 для `ftm-backup` на компьютере владельца. |
 
-| Имя секрета            | Что вставить                |
-|------------------------|-----------------------------|
-| `PR_BOT_TOKEN`         | Токен тестового бота        |
-| `PR_BOT_USERNAME`      | Username тестового бота     |
-| `PR_CHAT_URL`          | URL чата для тестовой среды |
-| `PR_POSTGRES_USER`     | `familytask_pr`             |
-| `PR_POSTGRES_PASSWORD` | Пароль для тестовой БД      |
+Пароль БД и production-токен передаются подготовке хоста через Vault и хранятся в закрытом `/etc/family-task-manager/host.env`. Они не требуются GitHub Actions. По завершении переключения удалите старые production-секреты репозитория `TELEGRAM_BOT_TOKEN`, `TELEGRAM_BOT_USERNAME`, `CHAT_URL`, `POSTGRES_USER` и `POSTGRES_PASSWORD` после проверки их использования. Отзыв старого токена через BotFather завершает переключение учётной записи Telegram.
 
----
+Закрытый ключ пользователя `ftm-backup` остаётся у владельца Windows вне Яндекс Диска. Этот ключ предназначен для чтения завершённых архивов. Администратор передаёт владельцу проверенный ключ хоста для отдельного файла `known_hosts`. [Настройка Windows](../../deploy/windows/README.md)
 
-## 📋 Подробные инструкции
+## Секреты прежнего Docker Preview
 
-### 1. VPS и SSH подключение
+| Имя | Значение |
+|---|---|
+| `VPS_HOST`, `VPS_USERNAME`, `VPS_SSH_KEY` | Адрес, учётная запись и ключ прежнего VPS для preview. |
+| `REGISTRY_USERNAME`, `REGISTRY_PASSWORD` | Учётные данные registry прежней цели. |
+| `PR_BOT_TOKEN`, `PR_BOT_USERNAME`, `PR_CHAT_URL` | Данные отдельного preview-бота и тестового чата. |
+| `PR_POSTGRES_USER`, `PR_POSTGRES_PASSWORD` | Учётные данные PostgreSQL preview. |
+| `DOCKERHUB_USERNAME`, `DOCKERHUB_PASSWORD` | Необязательные отдельные данные для скачивания публичных Docker-образов. |
 
-#### `VPS_HOST`
-
-- **Описание:** IP адрес вашего VPS сервера
-- **Как получить:** IP адрес из панели управления хостинга
-
-#### `VPS_USERNAME`
-
-- **Описание:** SSH username для подключения к VPS
-- **По умолчанию:** `deploy` (если использовали `init-vps.sh`)
-
-#### `VPS_SSH_KEY`
-
-- **Описание:** Приватный SSH ключ для подключения к VPS
-- **Как получить:**
-  ```bash
-  # Windows
-  Get-Content $HOME\.ssh\github_actions_key
-  
-  # Linux/Mac
-  cat ~/.ssh/github_actions_key
-  ```
-- **⚠️ Важно:** Это ПРИВАТНЫЙ ключ! Публичный ключ должен быть на VPS в `~/.ssh/authorized_keys`
-
-### 2. Docker Registry
-
-#### `REGISTRY_USERNAME`
-
-- **Описание:** Username для Docker Registry
-- **Как получить:** Вы создали его при настройке VPS через `init-vps.sh`
-
-#### `REGISTRY_PASSWORD`
-
-- **Описание:** Пароль для Docker Registry
-- **⚠️ Важно:** Используйте сильный пароль (16+ символов)
-
-### 3. Production окружение
-
-#### `TELEGRAM_BOT_TOKEN`
-
-- **Описание:** Токен production Telegram бота
-- **Как получить:**
-    1. Откройте [@BotFather](https://t.me/BotFather) в Telegram
-    2. Отправьте `/newbot`
-    3. Следуйте инструкциям
-    4. Скопируйте токен
-
-> 📖 Подробнее: [Telegram Bot Setup](../TELEGRAM_BOT_SETUP.md)
-
-#### `TELEGRAM_BOT_USERNAME`
-
-- **Описание:** Username production бота (БЕЗ символа @)
-- **Как получить:** Username, который вы указали при создании бота
-
-#### `CHAT_URL`
-
-- **Описание:** URL чата или канала для сбора идей и предложений от пользователей
-- **Формат:** Telegram ссылка (например, `https://t.me/your_feedback_chat`)
-- **Использование:** Отображается в Help-сообщении бота как ссылка "Оставить идею или предложение"
-- **Опционально:** Если не указать, ссылка не будет отображаться
-
-#### `POSTGRES_USER`
-
-- **Описание:** PostgreSQL username для production БД
-- **Рекомендация:** Используйте осмысленное имя, не `postgres`
-
-#### `POSTGRES_PASSWORD`
-
-- **Описание:** Пароль для PostgreSQL production БД
-- **⚠️ Важно:** Используйте сильный пароль (минимум 16 символов)
-- **Генерация:**
-  ```bash
-  # Linux/Mac
-  openssl rand -base64 32
-  
-  # PowerShell
-  -join ((48..57) + (65..90) + (97..122) | Get-Random -Count 32 | % {[char]$_})
-  ```
-
----
-
-## 🚀 Быстрые команды
-
-### Получить SSH ключ
-
-```bash
-# Linux/Mac
-cat ~/.ssh/github_actions_key
-
-# Windows PowerShell
-Get-Content $env:USERPROFILE\.ssh\github_actions_key
-```
-
-### Сгенерировать пароль
-
-```bash
-# Linux/Mac
-openssl rand -base64 32
-
-# PowerShell
--join ((48..57) + (65..90) + (97..122) | Get-Random -Count 32 | % {[char]$_})
-```
-
----
-
-## ✅ Проверка
-
-После добавления всех секретов вы должны увидеть:
-
-```
-✅ VPS_HOST
-✅ VPS_USERNAME
-✅ VPS_SSH_KEY
-✅ REGISTRY_USERNAME
-✅ REGISTRY_PASSWORD
-✅ TELEGRAM_BOT_TOKEN
-✅ TELEGRAM_BOT_USERNAME
-✅ CHAT_URL
-✅ POSTGRES_USER
-✅ POSTGRES_PASSWORD
-```
-
-**Опционально (для PR Preview):**
-
-```
-✅ PR_BOT_TOKEN
-✅ PR_BOT_USERNAME
-✅ PR_CHAT_URL
-✅ PR_POSTGRES_USER
-✅ PR_POSTGRES_PASSWORD
-```
-
----
-
-## 🔐 Безопасность
-
-### ✅ Хорошие практики
-
-- **Никогда не коммитьте секреты в код**
-- **Используйте сильные пароли** (минимум 16 символов)
-- **Регулярно обновляйте секреты** (каждые 3-6 месяцев)
-- **Используйте разные пароли** для разных окружений
-
-### ❌ Плохие практики
-
-- ❌ Не используйте простые пароли (`password123`)
-- ❌ Не используйте одинаковые пароли для production и testing
-- ❌ Не храните секреты в `.env` файлах в репозитории
-
----
-
-## 🎬 Тестовый запуск
-
-После настройки секретов:
-
-1. GitHub → Actions
-2. Deploy to VPS → Run workflow
-3. Выберите ветку → Run workflow
-4. Следите за логами
-
----
-
-## 🔧 Troubleshooting
-
-### Ошибка: "Secret not found"
-
-**Решение:**
-
-1. Проверьте, что имя секрета написано ЗАГЛАВНЫМИ буквами
-2. Проверьте, что секрет добавлен в правильный репозиторий
-
-### Ошибка: "Permission denied (publickey)"
-
-**Решение:**
-
-1. Убедитесь, что вы добавили ПРИВАТНЫЙ ключ в `VPS_SSH_KEY`
-2. Убедитесь, что ПУБЛИЧНЫЙ ключ добавлен на VPS:
-   ```bash
-   ssh deploy@ваш_ip
-   cat ~/.ssh/authorized_keys
-   ```
-
-### Ошибка: "Registry authentication failed"
-
-**Решение:**
-
-1. Проверьте `REGISTRY_USERNAME` и `REGISTRY_PASSWORD`
-2. Проверьте, что registry работает на VPS:
-   ```bash
-   ssh deploy@ваш_ip
-   docker ps | grep registry
-   ```
-
-### Ошибка: "Bot token is invalid"
-
-**Решение:**
-
-1. Проверьте токен у @BotFather: отправьте `/token`
-2. Убедитесь, что скопировали токен полностью
-3. Проверьте, что нет лишних пробелов
-
----
-
-## 📚 Дополнительные ресурсы
-
-- [GitHub Actions Setup](GITHUB_ACTIONS_SETUP.md) - настройка CI/CD
-- [VPS Setup](VPS_SETUP.md) - настройка сервера
-- [Telegram Bot Setup](../TELEGRAM_BOT_SETUP.md) - создание бота
-
----
-
-**Время настройки:** ~10 минут
+При снятии production отзовите выделенные ключи выпуска и чтения. Во время настройки и проверки используйте имена секретов, SHA и отпечатки ключей. Избегайте вывода токенов, приватных ключей, паролей и содержимого архива в логи или отчёты.

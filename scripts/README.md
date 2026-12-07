@@ -1,37 +1,5 @@
-# Scripts для первоначальной настройки VPS
+# Скрипты прежнего Docker-контура
 
-Эти скрипты используются **только один раз** при первоначальной настройке VPS.
+`server-setup.sh`, `setup-registry.sh` и `init-vps.sh` относятся к первоначальной настройке отдельной Docker-машины. Они могут менять общие пакеты, настройки сервера и registry. Для уже работающего Docker Preview используйте его прежнюю цель и конфигурацию. [Выпуск Docker Preview](../docs/setup/GITHUB_ACTIONS_SETUP.md#docker-preview)
 
-## server-setup.sh
-
-Устанавливает необходимое ПО на чистый VPS:
-- Docker и Docker Compose
-- Базовые утилиты (curl, git и т.д.)
-- Настройка системы
-
-**Использование:**
-```bash
-sudo bash server-setup.sh
-```
-
-## setup-registry.sh
-
-Настраивает Private Docker Registry на VPS:
-- Создаёт и запускает registry контейнер
-- Настраивает аутентификацию
-- Конфигурирует порты и volumes
-
-**Использование:**
-```bash
-bash setup-registry.sh
-```
-
----
-
-## Автоматический деплой
-
-После первоначальной настройки VPS, все деплои происходят автоматически через **GitHub Actions**:
-- `.github/workflows/tests.yml` - запуск тестов
-- `.github/workflows/deploy-registry.yml` - сборка и деплой
-
-Ручные скрипты для деплоя больше не нужны.
+На общем VPS используйте playbook из `deploy/ansible/` после разрешения владельца. Бот работает одной службой systemd с собственной базой в локальной PostgreSQL 16. [Порядок production-выпуска](../docs/setup/VPS_SETUP.md)

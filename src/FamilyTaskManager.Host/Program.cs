@@ -9,21 +9,29 @@ using FamilyTaskManager.UseCases;
 using FamilyTaskManager.UseCases.Features.FamilyManagement.Commands;
 using Serilog;
 
-// Configure Serilog
-Log.Logger = new LoggerConfiguration()
-  .WriteTo.Console()
-  .CreateLogger();
-
-Log.Information("Starting FamilyTaskManager Host (Modular Monolith)");
-
 var builder = WebApplication.CreateBuilder(args);
+var logging = new LoggerConfiguration().WriteTo.Console();
+var logFile = builder.Configuration["Logging:FilePath"];
+if (!string.IsNullOrWhiteSpace(logFile))
+{
+  logging.WriteTo.File(
+    logFile,
+    rollingInterval: RollingInterval.Day,
+    fileSizeLimitBytes: 16 * 1024 * 1024,
+    rollOnFileSizeLimit: true,
+    retainedFileCountLimit: 14,
+    retainedFileTimeLimit: TimeSpan.FromDays(14));
+}
+
+using var serilog = logging.CreateLogger();
+serilog.Information("Starting FamilyTaskManager Host (Modular Monolith)");
+
+builder.Services.AddSerilog(serilog);
 
 // Add Aspire ServiceDefaults for monitoring, health checks, and service discovery
 builder.AddServiceDefaults();
 
-builder.Services.AddSerilog();
-
-var loggerFactory = LoggerFactory.Create(b => b.AddSerilog());
+using var loggerFactory = LoggerFactory.Create(b => b.AddSerilog(serilog));
 var logger = loggerFactory.CreateLogger("Startup");
 
 // Register services by layer (Clean Architecture)
@@ -66,9 +74,9 @@ app.MapGet("/health", () => Results.Ok(new
 // Initialize infrastructure (database migrations, schema, etc.) only if not in Testing environment
 if (!app.Environment.IsEnvironment("Testing")) await app.InitializeInfrastructureAsync();
 
-Log.Information("All modules registered successfully");
-Log.Information("Bot Module: Telegram Bot with Long Polling");
-Log.Information("Worker Module: Quartz.NET Jobs (TaskInstanceCreator, TaskReminder, SpotMoodCalculator)");
+serilog.Information("All modules registered successfully");
+serilog.Information("Bot Module: Telegram Bot with Long Polling");
+serilog.Information("Worker Module: Quartz.NET Jobs (TaskInstanceCreator, TaskReminder, SpotMoodCalculator)");
 
 app.Run();
 

@@ -1,0 +1,29 @@
+[Unit]
+Description=Family Task Manager Telegram bot
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=family-task-manager
+Group=family-task-manager
+WorkingDirectory=/opt/family-task-manager/current
+EnvironmentFile=/etc/family-task-manager/host.env
+ExecCondition=+/usr/local/lib/family-task-manager/ftm-admin start-condition
+ExecStart=/usr/bin/dotnet /opt/family-task-manager/current/FamilyTaskManager.Host.dll
+Restart=no
+TimeoutStopSec=45
+UMask=0027
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectProc=invisible
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ReadWritePaths=/var/log/family-task-manager
+
+[Install]
+WantedBy=multi-user.target

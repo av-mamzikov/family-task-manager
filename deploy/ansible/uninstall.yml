@@ -1,0 +1,44 @@
+---
+- name: Снять бота с эксплуатации
+  hosts: family_task_manager
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Снять ресурсы из манифеста установки
+      block:
+        - name: Создать рабочий каталог оператора
+          ansible.builtin.tempfile:
+            state: directory
+            prefix: ftm-uninstall-
+          register: ftm_stage
+          changed_when: false
+
+        - name: Доставить утилиту для повторного снятия
+          ansible.builtin.copy:
+            src: ../host/
+            dest: "{{ ftm_stage.path }}/"
+            mode: "0600"
+          changed_when: false
+
+        - name: Выполнить операцию под блокировкой бота
+          ansible.builtin.command:
+            argv:
+              - /usr/bin/python3
+              - -B
+              - "{{ ftm_stage.path }}/ftm-admin"
+              - uninstall
+              - --purge-database
+              - "{{ ftm_purge_database | default('') }}"
+              - --verified-snapshot
+              - "{{ ftm_verified_snapshot | default('') }}"
+              - --purge-archives
+              - "{{ ftm_purge_archives | default('') }}"
+          register: ftm_removed
+          changed_when: "'FTM_REMOVED' in ftm_removed.stdout_lines"
+      always:
+        - name: Удалить временные файлы оператора
+          ansible.builtin.file:
+            path: "{{ ftm_stage.path }}"
+            state: absent
+          when: ftm_stage.path is defined
+          changed_when: false

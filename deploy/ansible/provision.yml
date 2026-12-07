@@ -1,0 +1,61 @@
+---
+- name: Подготовить изолированное окружение бота
+  hosts: family_task_manager
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Подготовить и проверить хост под общей блокировкой
+      block:
+        - name: Создать закрытый рабочий каталог
+          ansible.builtin.tempfile:
+            state: directory
+            prefix: ftm-provision-
+          register: ftm_stage
+          changed_when: false
+
+        - name: Доставить файлы подготовки
+          ansible.builtin.copy:
+            src: ../host/
+            dest: "{{ ftm_stage.path }}/"
+            mode: "0600"
+          changed_when: false
+
+        - name: Доставить конфигурацию из Ansible Vault
+          ansible.builtin.copy:
+            content: >-
+              {{ {'http_port': ftm_http_port | int,
+                  'release_public_key': ftm_release_public_key,
+                  'pg_password': ftm_pg_password,
+                  'telegram_token': ftm_telegram_token,
+                  'telegram_username': ftm_telegram_username,
+                  'chat_url': ftm_chat_url,
+                  'neighbors': {'units': ftm_neighbor_units,
+                                'urls': ftm_neighbor_urls,
+                                'timers': ftm_neighbor_timers,
+                                'metrics_command': ftm_neighbor_metrics_command,
+                                'private_paths': ftm_neighbor_private_paths}} | to_json }}
+            dest: "{{ ftm_stage.path }}/config.json"
+            mode: "0600"
+          no_log: true
+          diff: false
+          changed_when: false
+
+        - name: Проверить ресурсы или подготовить окружение
+          ansible.builtin.command:
+            argv: >-
+              {{ ['/usr/local/lib/transcript/host-lock', 'run', '/usr/bin/python3', '-B',
+                  ftm_stage.path ~ '/ftm-admin', 'provision', ftm_stage.path ~ '/config.json']
+                  + (['--check-only'] if ftm_preflight_only | default(false) | bool else []) }}
+          register: ftm_provision
+          changed_when: "'FTM_PROVISIONED' in ftm_provision.stdout_lines"
+
+        - name: Показать безопасный снимок исходного состояния
+          ansible.builtin.debug:
+            msg: "{{ ftm_provision.stdout_lines | first | from_json }}"
+      always:
+        - name: Удалить временные файлы и конфигурацию
+          ansible.builtin.file:
+            path: "{{ ftm_stage.path }}"
+            state: absent
+          when: ftm_stage.path is defined
+          changed_when: false
