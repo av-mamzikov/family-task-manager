@@ -4,7 +4,7 @@
 
 ## 📋 Требования
 
-- **.NET 9.0+ SDK** ([скачать](https://dotnet.microsoft.com/download))
+- **.NET 10 SDK**, версия указана в `global.json` ([скачать](https://dotnet.microsoft.com/download))
 - **Docker Desktop** ([скачать](https://www.docker.com/products/docker-desktop))
 - **Telegram Bot Token** (получить у [@BotFather](https://t.me/BotFather))
 

@@ -3,6 +3,17 @@
 
 # Shell scripts must use LF
 *.sh text eol=lf
+deploy/host/ftm-admin text eol=lf
+deploy/host/receive text eol=lf
+deploy/host/release-access text eol=lf
+deploy/tests/fixtures/host-lock text eol=lf
+deploy/backup/backup text eol=lf
+deploy/backup/backup-access text eol=lf
+deploy/backup/backup-socket text eol=lf
+deploy/host/*.service text eol=lf
+deploy/backup/*.service text eol=lf
+deploy/backup/*.timer text eol=lf
+deploy/backup/*.socket text eol=lf
 
 # Windows scripts use CRLF
 *.bat text eol=crlf

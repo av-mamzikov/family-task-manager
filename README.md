@@ -1,7 +1,7 @@
 # 🏠 Family Task Manager
 
 [![Tests](https://github.com/av-mamzikov/family-task-manager/actions/workflows/tests.yml/badge.svg)](https://github.com/av-mamzikov/family-task-manager/actions/workflows/tests.yml)
-[![Deploy](https://github.com/av-mamzikov/family-task-manager/actions/workflows/deploy-registry.yml/badge.svg)](https://github.com/av-mamzikov/family-task-manager/actions/workflows/deploy-registry.yml)
+[![Docker Preview](https://github.com/av-mamzikov/family-task-manager/actions/workflows/deploy-registry.yml/badge.svg)](https://github.com/av-mamzikov/family-task-manager/actions/workflows/deploy-registry.yml)
 
 **Семейный менеджер дел** — Telegram-бот для управления домашними задачами с элементами геймификации.
 
@@ -63,8 +63,8 @@ Family Task Manager помогает семьям организовать вы�
 
 ### Технологический стек
 
-- **.NET 9** — основной фреймворк
-- **PostgreSQL** — основная база данных
+- **.NET 10** — основной фреймворк
+- **PostgreSQL 16** — основная база данных production
 - **EF Core** — ORM
 - **Telegram.Bot** — интеграция с Telegram
 - **Quartz.NET** — планировщик задач
@@ -81,9 +81,12 @@ Family Task Manager помогает семьям организовать вы�
 
 ### 🖥️ Настройка production
 
-- [VPS Setup](docs/setup/VPS_SETUP.md) — настройка сервера
-- [🔐 Secrets Setup](docs/setup/SECRETS_SETUP.md) — установка секретов в GitHub
-- [CI/CD и PR Preview](docs/setup/GITHUB_ACTIONS_SETUP.md) — описание GitHub Actions, PR Preview и меток PR
+На общем VPS бот работает одной службой systemd с локальной PostgreSQL 16. GitHub Actions проверяет артефакт .NET 10, оператор допускает его выпуск на VPS. Для PR Preview используется Docker на прежнем сервере.
+
+- [Настройка VPS](docs/setup/VPS_SETUP.md) — первый выпуск, проверка, восстановление и снятие бота
+- [Ключи и секреты](docs/setup/SECRETS_SETUP.md) — Ansible Vault, доступ GitHub Actions и ключ чтения копий
+- [GitHub Actions и PR Preview](docs/setup/GITHUB_ACTIONS_SETUP.md) — проверки, допуск конкретного SHA и маршруты выпуска
+- [Резервные копии на Windows](deploy/windows/README.md) — Яндекс Диск, офлайн-проверка и снятие задания
 
 ## 🤖 Telegram-бот
 

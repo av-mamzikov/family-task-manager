@@ -1,0 +1,13 @@
+[Unit]
+Description=Check the newest Family Task Manager backup
+After=family-task-manager-backup.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/family-task-manager/backup --check-freshness
+TimeoutStartSec=2h
+UMask=0077
+PrivateTmp=yes
+ProtectHome=yes
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX

@@ -1,0 +1,53 @@
+#!/usr/bin/python3 -B
+import hashlib
+import os
+import pathlib
+import signal
+import sys
+import tempfile
+
+from common import DIGEST, LOCK, SHA, STATE, OperationError, installation, locked, must
+from release import MAX_ARCHIVE, admitted, clean_upload, run_transaction
+
+
+def timeout(*_args):
+    raise OperationError("Истекло время передачи архива")
+
+
+def receive():
+    os.umask(0o022)
+    must(os.geteuid() == 0 and not sys.argv[1:], "Команда требует root и не принимает аргументов")
+    signal.signal(signal.SIGALRM, timeout)
+    signal.alarm(300)
+    header = sys.stdin.buffer.readline(106).decode("ascii")
+    parts = header.split()
+    must(len(header) == 106 and header.endswith("\n") and len(parts) == 2
+         and SHA.fullmatch(parts[0]) and DIGEST.fullmatch(parts[1]),
+         "Некорректный заголовок выпуска")
+    sha, expected = parts
+    with locked(LOCK.with_suffix(".receive.lock")):
+        installation("installed")
+        admitted(sha, expected)
+        with tempfile.NamedTemporaryFile(dir=STATE, prefix=".upload-", delete=False) as stream:
+            archive = pathlib.Path(stream.name)
+            try:
+                size = 0
+                digest = hashlib.sha256()
+                for block in iter(lambda: sys.stdin.buffer.read(2**20), b""):
+                    size += len(block)
+                    must(size <= MAX_ARCHIVE, "Размер передаваемого архива превышает лимит")
+                    digest.update(block)
+                    stream.write(block)
+                must(size and digest.hexdigest() == expected, "SHA256 переданных данных не совпадает")
+                stream.flush()
+                os.fsync(stream.fileno())
+                signal.alarm(0)
+                run_transaction("apply-release", sha, expected, archive)
+            finally:
+                clean_upload(archive)
+
+
+try:
+    receive()
+except (OperationError, OSError, UnicodeError) as error:
+    sys.exit(str(error))

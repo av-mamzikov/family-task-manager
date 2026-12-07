@@ -1,0 +1,20 @@
+---
+- name: Передать проверенный выпуск по ограниченному каналу
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Запустить активацию с проверкой ключа хоста
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/python3
+          - -B
+          - "{{ playbook_dir }}/../host/ship.py"
+          - "{{ lookup('ansible.builtin.env', 'FTM_HOST') }}"
+          - "{{ lookup('ansible.builtin.env', 'FTM_SSH_PORT', default='22') }}"
+          - "{{ lookup('ansible.builtin.env', 'FTM_IDENTITY') }}"
+          - "{{ lookup('ansible.builtin.env', 'FTM_KNOWN_HOSTS') }}"
+          - "{{ lookup('ansible.builtin.env', 'FTM_ARTIFACT') }}"
+          - "{{ lookup('ansible.builtin.env', 'FTM_SHA') }}"
+          - "{{ lookup('ansible.builtin.env', 'FTM_DIGEST') }}"
+      changed_when: true

@@ -1,0 +1,13 @@
+[Unit]
+Description=Family Task Manager PostgreSQL backup
+After=postgresql.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/family-task-manager/backup
+TimeoutStartSec=2h
+UMask=0077
+PrivateTmp=yes
+ProtectHome=yes
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX

@@ -1,0 +1,28 @@
+---
+all:
+  children:
+    family_task_manager:
+      hosts:
+        ftm-production.example.invalid:
+          ansible_user: replace-with-operator
+          ansible_ssh_common_args: "-o StrictHostKeyChecking=yes"
+      vars:
+        ftm_http_port: 18917
+        ftm_neighbor_units:
+          - replace-with-neighbor-production.service
+          - replace-with-neighbor-staging.service
+        ftm_neighbor_urls:
+          - https://replace-with-neighbor-production.example.invalid/health
+          - https://replace-with-neighbor-staging.example.invalid/health
+        ftm_neighbor_timers:
+          - replace-with-neighbor-backup.timer
+        ftm_neighbor_metrics_command:
+          - /usr/local/bin/replace-with-read-only-freshness-check
+        ftm_neighbor_private_paths:
+          - /replace-with-neighbor-data-directory
+          - /replace-with-neighbor-secret-file
+    family_task_manager_restore:
+      hosts:
+        ftm-recovery.example.invalid:
+          ansible_user: replace-with-operator
+          ansible_ssh_common_args: "-o StrictHostKeyChecking=yes"

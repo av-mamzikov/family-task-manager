@@ -1,0 +1,169 @@
+#!/usr/bin/python3 -B
+import argparse
+import contextlib
+from datetime import datetime, timedelta, timezone
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import signal
+import subprocess
+import sys
+import tempfile
+
+from backup_manifest import (
+    APPLICATION, BACKUPS, DUMP, ID_PATTERN, MANIFEST, PG_BIN, PG_ENV, SHA_PATTERN, UTC_FORMAT,
+    available_snapshots, digest, installation, locked, open_file, postgres, sql, sync_directory, trusted_dir,
+    trusted_path, verify_backup_directory,
+)
+
+
+RETENTION = timedelta(days=7)
+FRESHNESS = timedelta(hours=26)
+RELEASES = Path("/opt/family-task-manager/releases")
+CURRENT = RELEASES.parent / "current"
+RELEASE_BLOCK = Path("/etc/family-task-manager/blocked")
+RELEASE_TRANSACTION = Path("/var/lib/family-task-manager/release-transaction.json")
+
+
+def release_sha():
+    if not CURRENT.is_symlink():
+        raise ValueError("Текущий production-релиз не установлен")
+    release = CURRENT.resolve(strict=True)
+    if release.parent != RELEASES or not re.fullmatch(SHA_PATTERN, release.name) or not release.is_dir():
+        raise ValueError("Некорректная ссылка текущего релиза")
+    return release.name
+
+
+def verify_database(port, config):
+    expected_database = config.get("pg_database_oid")
+    expected_role = config.get("pg_role_oid")
+    if type(expected_database) is not int or type(expected_role) is not int:
+        raise ValueError("В манифесте нет подтверждённой идентичности PostgreSQL")
+    actual = sql(port, "postgres", """
+        SELECT (current_setting('server_version_num')::integer / 10000)::text
+            || '|' || d.oid::text || '|' || r.oid::text
+        FROM pg_database d JOIN pg_roles r ON r.oid = d.datdba
+        WHERE d.datname = 'ftm_prod' AND r.rolname = 'ftm_app';
+    """)
+    if actual != f"16|{expected_database}|{expected_role}":
+        raise ValueError("База ftm_prod или роль ftm_app не соответствуют установке на PG16")
+
+
+def remove_pair(path):
+    trusted_dir(path, 0o700)
+    entries = list(path.iterdir())
+    for entry in entries:
+        if entry.name not in (MANIFEST, DUMP) or not entry.is_file():
+            raise ValueError("В каталоге снимка обнаружен посторонний файл")
+        trusted_path(entry, 0o600)
+    for entry in entries:
+        entry.unlink()
+    path.rmdir()
+
+
+def clean_interrupted_attempts():
+    for path in BACKUPS.iterdir():
+        if re.fullmatch(rf"\.(?:incomplete-[a-z0-9_]{{8}}|retired-{ID_PATTERN})", path.name):
+            remove_pair(path)
+
+
+def rotate(now, keep_id):
+    for created, manifest in available_snapshots():
+        snapshot_id = manifest["id"]
+        if snapshot_id == keep_id or now - created <= RETENTION:
+            continue
+        path = BACKUPS / snapshot_id
+        if {file.name for file in path.iterdir()} != {MANIFEST, DUMP}:
+            print(f"Пропущен каталог снимка с посторонними файлами: {snapshot_id}", file=sys.stderr)
+            continue
+        retired = BACKUPS / f".retired-{snapshot_id}"
+        path.rename(retired)
+        remove_pair(retired)
+    sync_directory(BACKUPS)
+
+
+def create_snapshot(config):
+    if os.path.lexists(RELEASE_BLOCK) or os.path.lexists(RELEASE_TRANSACTION):
+        raise ValueError("Новый снимок запрещён до проверки состояния базы после выпуска")
+    port = config["pg_port"]
+    sha = release_sha()
+    verify_database(port, config)
+    clean_interrupted_attempts()
+    now = datetime.now(timezone.utc)
+    snapshot_id = f"ftm-prod-{now:%Y%m%dT%H%M%SZ}-{secrets.token_hex(4)}"
+    with tempfile.TemporaryDirectory(prefix=".incomplete-", dir=BACKUPS) as temporary:
+        staging = Path(temporary)
+        dump = staging / DUMP
+        with dump.open("xb") as file:
+            postgres("pg_dump", port, "ftm_prod", "--no-password", "--format=custom", stdout=file)
+            file.flush()
+            os.fsync(file.fileno())
+        subprocess.run(
+            [PG_BIN / "pg_restore", "--exit-on-error", "--file", "/dev/null", dump],
+            env=PG_ENV, check=True,
+        )
+        with open_file(dump) as file:
+            sha256 = digest(file)
+        manifest = {
+            "id": snapshot_id,
+            "application": APPLICATION,
+            "environment": "production",
+            "created_utc": now.strftime(UTC_FORMAT),
+            "release_sha": sha,
+            "sha256": sha256,
+        }
+        with (staging / MANIFEST).open("x", encoding="utf-8", newline="\n") as file:
+            json.dump(manifest, file)
+            file.write("\n")
+            file.flush()
+            os.fsync(file.fileno())
+        sync_directory(staging)
+        staging.rename(BACKUPS / snapshot_id)
+        sync_directory(BACKUPS)
+    rotate(now, snapshot_id)
+    print(f"Готов снимок {snapshot_id}")
+
+
+def check_freshness():
+    now = datetime.now(timezone.utc)
+    for created, manifest in reversed(available_snapshots()):
+        if now - created > FRESHNESS:
+            break
+        if created > now:
+            continue
+        with open_file(BACKUPS / manifest["id"] / DUMP) as file:
+            if digest(file) == manifest["sha256"]:
+                print(f"Последний проверенный снимок {manifest['id']}")
+                return
+    raise ValueError("За последние 26 часов нет исправного серверного снимка")
+
+
+def terminate(_signal, _frame):
+    raise SystemExit(1)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Серверная резервная копия базы ftm_prod")
+    parser.add_argument("--locked", action="store_true", help="вызывающий процесс удерживает блокировку бота")
+    parser.add_argument("--check-freshness", action="store_true")
+    args = parser.parse_args()
+    signal.signal(signal.SIGTERM, terminate)
+    os.umask(0o077)
+    try:
+        with contextlib.nullcontext() if args.locked else locked():
+            config = installation()
+            verify_backup_directory()
+            if args.check_freshness:
+                check_freshness()
+            else:
+                create_snapshot(config)
+    except (OSError, ValueError, UnicodeError, subprocess.CalledProcessError) as error:
+        print(f"Резервная копия: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

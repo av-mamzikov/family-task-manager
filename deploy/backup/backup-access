@@ -1,0 +1,38 @@
+#!/usr/bin/python3 -B
+import os
+import re
+import socket
+import struct
+import sys
+
+from backup_manifest import ID_PATTERN
+
+
+SOCKET_PATH = "/run/family-task-manager-backup.sock"
+
+
+def main():
+    command = os.environ.get("SSH_ORIGINAL_COMMAND", "")
+    if command != "list" and not re.fullmatch(rf"read {ID_PATTERN}", command):
+        sys.exit("Разрешены только list и read <id>")
+    try:
+        with socket.socket(socket.AF_UNIX) as connection:
+            connection.connect(SOCKET_PATH)
+            connection.sendall((command + "\n").encode("ascii"))
+            with connection.makefile("rb") as stream:
+                header = stream.read(8)
+                if len(header) != 8:
+                    raise OSError("Снимок недоступен")
+                remaining = struct.unpack("!Q", header)[0]
+                while remaining:
+                    chunk = stream.read(min(remaining, 1024 * 1024))
+                    if not chunk:
+                        raise OSError("Копирование снимка прервано")
+                    sys.stdout.buffer.write(chunk)
+                    remaining -= len(chunk)
+    except OSError as error:
+        sys.exit(f"Чтение резервной копии: {error}")
+
+
+if __name__ == "__main__":
+    main()

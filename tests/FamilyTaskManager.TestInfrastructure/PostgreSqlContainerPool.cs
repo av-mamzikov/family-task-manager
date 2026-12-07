@@ -121,7 +121,7 @@ public sealed class PostgreSqlContainerPool<TDbContext> : IAsyncDisposable
 
     // Создаём контейнер с временной базой данных
     var container = new PostgreSqlBuilder()
-      .WithImage("postgres:17-alpine")
+      .WithImage("postgres:16-alpine")
       .WithDatabase("postgres")
       .WithUsername("postgres")
       .WithPassword("Test_password123!")

@@ -1,0 +1,109 @@
+#!/usr/bin/python3 -B
+import argparse
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import tarfile
+import urllib.error
+
+from common import (
+    ADMISSION, BLOCK, DIGEST, HOST_LOCK, RELEASE_UNIT, SHA, STATE,
+    OperationError, active, atomic, exists, installation, locked, must, root_path, run,
+)
+
+
+def release_args(parser):
+    parser.add_argument("sha")
+    parser.add_argument("digest")
+
+
+def main():
+    os.umask(0o022)
+    must(os.geteuid() == 0, "Операция требует root")
+    parser = argparse.ArgumentParser()
+    commands = parser.add_subparsers(dest="action", required=True)
+    configure = commands.add_parser("provision")
+    configure.add_argument("config", type=pathlib.Path)
+    configure.add_argument("--check-only", action="store_true")
+    release_args(commands.add_parser("admit"))
+    admit_recovery = commands.add_parser("admit-recovery")
+    release_args(admit_recovery)
+    admit_recovery.add_argument("confirmation")
+    apply = commands.add_parser("apply-release")
+    release_args(apply)
+    apply.add_argument("archive", type=pathlib.Path)
+    recover = commands.add_parser("recover")
+    recover.add_argument("sha")
+    recover.add_argument("confirmation")
+    recover_inside = commands.add_parser("recover-inside")
+    recover_inside.add_argument("sha")
+    recover_inside.add_argument("confirmation")
+    remove = commands.add_parser("uninstall")
+    remove.add_argument("--purge-database", default="")
+    remove.add_argument("--verified-snapshot", default="")
+    remove.add_argument("--purge-archives", default="")
+    for action in ("deny", "start-condition", "guard-release"):
+        commands.add_parser(action)
+    args = parser.parse_args()
+    if hasattr(args, "sha"):
+        must(SHA.fullmatch(args.sha), "Некорректный SHA коммита")
+    if hasattr(args, "digest"):
+        must(DIGEST.fullmatch(args.digest), "Некорректный SHA256 артефакта")
+    import release
+    if args.action == "start-condition":
+        release.allowed_to_start()
+        return
+    if args.action == "guard-release":
+        with locked(wait=60):
+            release.stop_unverified()
+        return
+    if args.action == "provision":
+        from provision import provision
+        token = os.environ.get("TRANSCRIPT_HOST_LOCK_TOKEN", "")
+        run(root_path(HOST_LOCK, mode=0o755), "verify", token)
+        config = json.loads(root_path(args.config, mode=0o600).read_text())
+        with locked():
+            provision(config, args.check_only)
+        return
+    if args.action == "recover":
+        release.run_transaction("recover-inside", args.sha, args.confirmation)
+        return
+    with locked(wait=960 if args.action == "uninstall" else 0):
+        if args.action == "apply-release":
+            must(args.archive.parent == STATE and args.archive.name.startswith(".upload-"),
+                 "Архив не из папки приёма")
+            try:
+                release.release(args.sha, args.digest, args.archive)
+            finally:
+                release.clean_upload(args.archive)
+        elif args.action == "recover-inside":
+            must(active(RELEASE_UNIT), "Восстановление требует отдельной транзакции systemd")
+            release.recover(args.sha, args.confirmation)
+        elif args.action in ("admit", "admit-recovery", "deny"):
+            installation("installed")
+            if args.action == "admit-recovery":
+                must(exists(BLOCK) or exists(release.PENDING), "Нет заблокированного запуска")
+                confirmation = f"SCHEMA REVIEWED FOR {args.sha}"
+                must(args.confirmation == confirmation, f"Требуется подтверждение {confirmation}")
+                atomic(ADMISSION, f"{args.sha} {args.digest} recovery\n")
+            elif args.action == "admit":
+                must(not exists(BLOCK) and not exists(release.PENDING),
+                     "Сначала проверьте состояние БД после предыдущего запуска")
+                if exists(release.EARLY):
+                    release.stop_unverified()
+                atomic(ADMISSION, f"{args.sha} {args.digest}\n")
+            else:
+                atomic(ADMISSION, "")
+        else:
+            from uninstall import uninstall
+            uninstall(args.purge_database, args.verified_snapshot, args.purge_archives)
+
+
+try:
+    main()
+except urllib.error.URLError:
+    sys.exit("HTTP-проверка хоста не прошла")
+except (OperationError, OSError, ValueError, KeyError, subprocess.TimeoutExpired, tarfile.TarError) as error:
+    sys.exit(str(error))

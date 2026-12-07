@@ -1,83 +1,32 @@
-# ⚙️ CI/CD и PR Preview
+# GitHub Actions и контуры выпуска
 
-## Workflows GitHub Actions
+## Tests
 
-### `Tests` (`.github/workflows/tests.yml`)
+Workflow `Tests` на push и PR к `main`, `master`, `develop` и `dev` собирает Docker-образ preview, восстанавливает пакеты с SDK из `global.json` и прогоняет решение в Release с PostgreSQL 16. Затем он собирает framework-dependent `FamilyTaskManager.Host` для Linux x64 и проверяет именно упакованный Host с ASP.NET Core Runtime 10, PG16 и закрытым тестовым Telegram-контуром.
 
-- Запускается на pull request и пуши в основные ветки.
-- Собирает проект и прогоняет тесты.
-- Является обязательным шагом перед автодеплоем на VPS.
+В артефакте `ftm-linux-x64-<SHA>` находятся `ftm-linux-x64.tar.gz`, контрольная сумма `ftm-linux-x64.tar.gz.sha256` и `commit.txt`. Отчёт тестов сохраняется отдельно. Артефакты PR доступны для проверок. Production выбирает результат только успешного `Tests` события `push` актуального SHA в `main` этого репозитория.
 
-### `Deploy to VPS` (`.github/workflows/deploy-registry.yml`)
+Для PR перед проверками держите его без метки `deploy-preview`, если публикация на прежней цели отдельно не согласована. CI и сборка артефакта на PR обходятся без production-секретов и без соединения с production VPS.
 
-Запускается в трёх сценариях:
+## Release production
 
-- **После успешных тестов** на ветках `main`/`master` (`workflow_run`) — деплой в production.
-- **На pull request** c меткой `deploy-preview` — деплой PR Preview окружения для этого PR.
-- **Вручную** через `Run workflow` (`workflow_dispatch`) — можно выбрать окружение (`production` или `pr-preview`).
+Один ручной запуск на `main` определяет проверенный артефакт и ждёт отдельного согласования в GitHub Environment `family-task-manager-production`. Настройте правило допуска только с `main` и проверку владельцем. Production-ключ доступен только заданию выпуска после согласования. [Переменные и секреты Environment](SECRETS_SETUP.md)
 
-## PR Preview окружение
+1. Получите разрешение владельца перед первым обращением к VPS, подготовкой и переключением токена. [Инструкция для первого выпуска](VPS_SETUP.md)
+2. Откройте `Actions → Release production → Run workflow`, выберите `main` и укажите полный SHA. Эквивалентная команда `gh workflow run release.yml --ref main -f sha="$candidate_sha"`.
+3. По итогу этапа `select` сверьте исходный `Tests` и SHA256. На проверенном VPS от имени оператора запишите допуск ровно этого артефакта через `sudo /usr/local/lib/family-task-manager/ftm-admin admit "$candidate_sha" "$candidate_digest"`.
+4. Одобрите соответствующий запуск production Environment. После ожидания workflow снова проверяет актуальность `main`, запускает Ansible и передаёт артефакт по SSH с закреплённым ключом хоста. Под блокировкой на хосте допуск и SHA256 сверяются перед активацией.
+5. Если выпуск отменён, закройте сохранённый допуск командой `sudo /usr/local/lib/family-task-manager/ftm-admin deny`. Если `main` сменилась, повторите отбор и согласование для нового проверенного SHA.
 
-PR Preview — это отдельное окружение для проверки изменений из pull request:
+## Переключение со старого Docker production
 
-- Использует отдельные секреты:
-  - `PR_BOT_TOKEN`, `PR_BOT_USERNAME` — тестовый Telegram-бот.
-  - `PR_POSTGRES_USER`, `PR_POSTGRES_PASSWORD` — учётные данные тестовой БД.
-- Бот и БД **изолированы от production**.
-- Имя БД для PR: `FamilyTaskManager_PR_<номер_PR>`.
+Проверьте GitHub Actions и существующие Git refs до активации нового production. Предыдущий `deploy-registry.yml` запускал выпуск автоматически после `Tests` на `main/master` и вручную через `workflow_dispatch` с `environment=production`. Переработка файла в одной ветке сама по себе не закрывает старые dispatch refs и повторы уже созданных запусков.
 
-## Метки PR
+1. В согласованное окно временно отключите старый workflow и найдите ожидающие и запущенные jobs для него. Отмените ещё не начавшиеся production-запуски и дождитесь завершения уже запущенных. Сверьте `main`, `master` и другие ветки или теги, с которых доступен старый ручной маршрут. Обновите или выведите из обращения refs, содержащие production-маршрут. Закройте доступ старых запусков к production-секретам, включая попытки повторить уже созданный workflow run. Отключение workflow на время проверки оставляет запущенный контейнер preview в работе.
+2. На прежней цели найдите Docker production poller по его конфигурации и контролируемому учётному имени бота. Остановите его, отключите его перезапуск и удалите доступ старого workflow к production-настройкам. Сохраните данные, preview и его секреты `PR_*`, `VPS_*` и `REGISTRY_*`. Если какой-либо ключ использовался и в production, и в preview, сначала разделите доступы и перепроверьте preview. Проверьте, что старый workflow не может повторно активировать прежний poller.
+3. Отзовите старый production-токен через BotFather и поместите новое значение в Vault оператора. Если preview использовал того же Telegram-бота, до смены токена переведите preview на отдельного. Сверьте, что preview использует свою цель и учётные данные, а новый токен доступен только конфигурации нового production Host.
+4. Верните в работу `Deploy Docker preview` после проверки обновлённого workflow и старых маршрутов. На старых refs, где production всё ещё доступен для запуска, оставьте маршрут закрытым до устранения проблемы.
 
-### `deploy-preview`
+## Docker Preview
 
-- Если на PR добавлена метка `deploy-preview`:
-  - Запускается workflow `Deploy to VPS` в режиме PR Preview.
-  - Собирается Docker-образ с тегом `pr-<номер_PR>` и деплоится на VPS в директорию preview.
-
-### `clean-db`
-
-Метка `clean-db` управляет тем, будет ли очищена база данных PR Preview при деплое.
-
-- **Если метка `clean-db` есть на PR**:
-  - Перед деплоем GitHub Actions **полностью очищает предыдущее preview окружение** для всех PR:
-    - останавливает и удаляет контейнеры `family-task-manager-pr-*` и `family-task-postgres-pr-*`;
-    - удаляет volumes `postgres_data_pr_*`;
-    - удаляет сети `family-task-network-pr-*`.
-  - После этого поднимается **чистая** БД для текущего PR.
-- **Если метки `clean-db` нет**:
-  - Preview-деплой **сохраняет существующую БД** для этого PR:
-    - контейнеры/volume/сети не пересоздаются,
-    - обновляется только образ приложения.
-
-### Комментарий в PR
-
-После успешного деплоя PR Preview workflow добавляет комментарий в PR, в котором указано:
-
-- тег образа (например, `pr-123`),
-- была ли выполнена очистка БД:
-  - `Database reset: Yes (clean-db label is set)` — БД очищена перед деплоем;
-  - `Database reset: No (database preserved)` — БД сохранена.
-
-## Секреты, используемые в workflows
-
-Ниже перечислены **все GitHub Secrets**, которые используются в пайплайнах:
-
-| Secret                | Где используется                            | Для чего                                           |
-|-----------------------|---------------------------------------------|----------------------------------------------------|
-| `VPS_HOST`            | `Deploy to VPS` (`deploy-registry.yml`)     | Адрес VPS для SSH-подключения                      |
-| `VPS_USERNAME`        | `Deploy to VPS`                             | Пользователь SSH (обычно `deploy`)                |
-| `VPS_SSH_KEY`         | `Deploy to VPS`                             | Приватный SSH-ключ, которым GitHub Actions ходит на VPS |
-| `REGISTRY_USERNAME`   | `Deploy to VPS`                             | Логин для приватного Docker Registry на VPS        |
-| `REGISTRY_PASSWORD`   | `Deploy to VPS`                             | Пароль для приватного Docker Registry              |
-| `TELEGRAM_BOT_TOKEN`  | `Deploy to VPS` (production)                | Токен production Telegram-бота                     |
-| `TELEGRAM_BOT_USERNAME` | `Deploy to VPS` (production)              | Username production-бота (БЕЗ @)                   |
-| `POSTGRES_USER`       | `Deploy to VPS` (production)                | Пользователь PostgreSQL для production БД          |
-| `POSTGRES_PASSWORD`   | `Deploy to VPS` (production)                | Пароль PostgreSQL для production БД                |
-| `PR_BOT_TOKEN`        | `Deploy to VPS` (PR Preview)                | Токен тестового Telegram-бота для PR Preview       |
-| `PR_BOT_USERNAME`     | `Deploy to VPS` (PR Preview)                | Username тестового бота (БЕЗ @) для PR Preview     |
-| `PR_POSTGRES_USER`    | `Deploy to VPS` (PR Preview)                | Пользователь PostgreSQL для тестовой БД PR Preview |
-| `PR_POSTGRES_PASSWORD`| `Deploy to VPS` (PR Preview)                | Пароль PostgreSQL для тестовой БД PR Preview       |
-| `DOCKERHUB_USERNAME`  | `Deploy to VPS` (опционально)               | Username Docker Hub для авторизованных pull-ов     |
-| `DOCKERHUB_PASSWORD`  | `Deploy to VPS` (опционально)               | Access Token Docker Hub                            |
-
-> 🔎 **Подробнее про формат значений и как создать эти секреты** см. в [Secrets Setup](SECRETS_SETUP.md).
+`Deploy Docker preview` работает на прежнем VPS с уже настроенным registry. Для запуска по событию PR служит метка `deploy-preview`. Ручной запуск принимает номер PR. Preview использует отдельного бота, базу, volume и сеть. Метка `clean-db` при запуске по событию PR разрешает сброс Docker-ресурсов предыдущего preview, включая данные. Перед её добавлением согласуйте удаление тестовых данных. Без метки существующие данные preview сохраняются. Результат выпуска публикуется комментарием в PR. [Секреты Preview](SECRETS_SETUP.md)
