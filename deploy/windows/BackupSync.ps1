@@ -29,19 +29,24 @@ function Get-BackupStagingPath([string]$Directory, [string]$YandexRoot) {
     $staging
 }
 
+function Assert-BackupStagingAcl([string]$Directory, [Security.Principal.SecurityIdentifier]$Identity) {
+    $acl = Get-Acl -LiteralPath $Directory -ErrorAction Stop
+    $allowed = @($Identity.Value, 'S-1-5-18')
+    $foreignRules = $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) |
+        Where-Object { $_.AccessControlType -eq 'Allow' -and $_.IdentityReference.Value -notin $allowed }
+    if ($acl.GetOwner([Security.Principal.SecurityIdentifier]) -ne $Identity -or !$acl.AreAccessRulesProtected -or $foreignRules) {
+        throw "Временный каталог не принадлежит владельцу задания или доступен другим пользователям ($Directory)."
+    }
+}
+
 function Assert-BackupStaging([string]$Directory, [string]$YandexRoot) {
     $marker = Get-Item -LiteralPath (Join-Path $Directory $stagingMarker) -Force -ErrorAction Stop
     if ($marker.PSIsContainer -or $marker.LinkType) { throw "Недопустимый маркер временного каталога ($Directory)." }
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent().User
-    $acl = Get-Acl -LiteralPath $Directory -ErrorAction Stop
-    $allowed = @($identity.Value, 'S-1-5-18')
-    $foreignRules = $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) |
-        Where-Object { $_.AccessControlType -eq 'Allow' -and $_.IdentityReference.Value -notin $allowed }
+    Assert-BackupStagingAcl $Directory $identity
     $info = Read-BackupJson $marker.FullName
-    if ($acl.GetOwner([Security.Principal.SecurityIdentifier]) -ne $identity -or !$acl.AreAccessRulesProtected -or $foreignRules -or
-        $info.application -cne 'family-task-manager' -or $info.owner_sid -cne $identity.Value -or
-        $info.yandex_disk_root -ine $YandexRoot) {
-        throw "Временный каталог не принадлежит этому заданию или доступен другим пользователям ($Directory)."
+    if ($info.application -cne 'family-task-manager' -or $info.owner_sid -cne $identity.Value -or $info.yandex_disk_root -ine $YandexRoot) {
+        throw "Маркер временного каталога принадлежит другой настройке ($Directory)."
     }
 }
 
@@ -49,19 +54,30 @@ function Initialize-BackupStaging([string]$Directory, [string]$YandexRoot) {
     $staging = Get-BackupStagingPath $Directory $YandexRoot
     $marker = Join-Path $staging $stagingMarker
     if (![IO.File]::Exists($marker)) {
-        $item = [IO.Directory]::CreateDirectory($staging)
         $identity = [Security.Principal.WindowsIdentity]::GetCurrent().User
-        $owner = (Get-Acl -LiteralPath $staging -ErrorAction Stop).GetOwner([Security.Principal.SecurityIdentifier])
-        if ($owner -ne $identity -or (Get-ChildItem -LiteralPath $staging -Force -ErrorAction Stop)) {
-            throw "Для загрузок требуется пустой выделенный каталог владельца ($staging)."
-        }
         $acl = [Security.AccessControl.DirectorySecurity]::new()
         $acl.SetAccessRuleProtection($true, $false)
         foreach ($principal in @($identity, [Security.Principal.SecurityIdentifier]::new('S-1-5-18'))) {
             $rule = [Security.AccessControl.FileSystemAccessRule]::new($principal, 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow')
             $acl.AddAccessRule($rule)
         }
-        [IO.FileSystemAclExtensions]::SetAccessControl($item, $acl)
+        $item = Get-Item -LiteralPath $staging -Force -ErrorAction SilentlyContinue
+        if ($item) {
+            $owner = (Get-Acl -LiteralPath $staging -ErrorAction Stop).GetOwner([Security.Principal.SecurityIdentifier])
+            if (!$item.PSIsContainer -or $item.LinkType -or $owner -ne $identity -or
+                (Get-ChildItem -LiteralPath $staging -Force -ErrorAction Stop)) {
+                throw "Для загрузок требуется пустой выделенный каталог владельца ($staging)."
+            }
+            [IO.FileSystemAclExtensions]::SetAccessControl($item, $acl)
+        } else {
+            # Владелец новой папки по умолчанию зависит от токена Windows.
+            $acl.SetOwner($identity)
+            $null = [IO.FileSystemAclExtensions]::CreateDirectory($acl, $staging)
+        }
+        Assert-BackupStagingAcl $staging $identity
+        if (Get-ChildItem -LiteralPath $staging -Force -ErrorAction Stop) {
+            throw "Для загрузок требуется пустой выделенный каталог владельца ($staging)."
+        }
         Write-BackupJson $marker @{ application = 'family-task-manager'; owner_sid = $identity.Value; yandex_disk_root = $YandexRoot }
     }
     Assert-BackupStaging $staging $YandexRoot

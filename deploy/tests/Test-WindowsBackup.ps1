@@ -77,6 +77,18 @@ $script:Downloads = [Collections.Generic.List[string]]::new()
 $script:Pins = [Collections.Generic.List[string]]::new()
 try {
     $staging = Initialize-BackupStaging (Join-Path $state 'staging') $cloud
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent().User
+    $stagingAcl = Get-Acl -LiteralPath $staging
+    Assert-True ($stagingAcl.GetOwner([Security.Principal.SecurityIdentifier]) -eq $identity -and $stagingAcl.AreAccessRulesProtected) `
+        'Fresh staging must use the current user as its owner and a protected ACL independently of the default token owner'
+    $unownedStage = [IO.Directory]::CreateDirectory((Join-Path $state 'unowned-staging')).FullName
+    $unownedFile = Join-Path $unownedStage 'other-work.txt'
+    [IO.File]::WriteAllText($unownedFile, 'leave unchanged')
+    try { $null = Initialize-BackupStaging $unownedStage $cloud } catch {
+        Assert-True ($_.Exception.Message -like '*выделенный каталог*') 'A pre-existing nonempty directory must be rejected'
+    }
+    Assert-True ((Get-Content -Raw -LiteralPath $unownedFile) -eq 'leave unchanged' -and
+        @(Get-ChildItem -LiteralPath $unownedStage -Force).Count -eq 1) 'Reject the existing directory without adopting or altering its contents'
     $interrupted = [IO.Directory]::CreateDirectory((Join-Path $staging ".incoming-$([Guid]::NewGuid().ToString('N'))")).FullName
     [IO.File]::WriteAllBytes((Join-Path $interrupted 'database.dump'), [byte[]](100))
     $unapprovedStage = Join-Path $cloud 'another-subdirectory'
